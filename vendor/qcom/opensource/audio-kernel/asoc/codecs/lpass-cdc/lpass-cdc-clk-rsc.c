@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/of_platform.h>
@@ -13,11 +13,11 @@
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include "lpass-cdc.h"
+#include <linux/version.h>
 #include "lpass-cdc-clk-rsc.h"
 
 #define DRV_NAME "lpass-cdc-clk-rsc"
 #define LPASS_CDC_CLK_NAME_LENGTH 30
-#define NPL_CLK_OFFSET (TX_NPL_CLK  - TX_CORE_CLK)
 
 static char clk_src_name[MAX_CLK][LPASS_CDC_CLK_NAME_LENGTH] = {
 	"tx_core_clk",
@@ -28,10 +28,6 @@ static char clk_src_name[MAX_CLK][LPASS_CDC_CLK_NAME_LENGTH] = {
 	"rx_tx_core_clk",
 	"wsa_tx_core_clk",
 	"wsa2_tx_core_clk",
-	"tx_npl_clk",
-	"rx_npl_clk",
-	"wsa_npl_clk",
-	"va_npl_clk",
 };
 
 struct lpass_cdc_clk_rsc {
@@ -118,11 +114,7 @@ int lpass_cdc_rsc_clk_reset(struct device *dev, int clk_id)
 		return -EINVAL;
 	}
 
-#ifdef CONFIG_BOLERO_VER_2P1
-	if (clk_id < 0 || clk_id >= MAX_CLK - NPL_CLK_OFFSET) {
-#else
 	if (clk_id < 0 || clk_id >= MAX_CLK) {
-#endif
 		pr_err("%s: Invalid clk_id: %d\n",
 			__func__, clk_id);
 		return -EINVAL;
@@ -141,9 +133,6 @@ int lpass_cdc_rsc_clk_reset(struct device *dev, int clk_id)
 	}
 	mutex_lock(&priv->rsc_clk_lock);
 	while (__clk_is_enabled(priv->clk[clk_id])) {
-#ifdef CONFIG_BOLERO_VER_2P1
-		clk_disable_unprepare(priv->clk[clk_id + NPL_CLK_OFFSET]);
-#endif
 		clk_disable_unprepare(priv->clk[clk_id]);
 		count++;
 	}
@@ -152,9 +141,6 @@ int lpass_cdc_rsc_clk_reset(struct device *dev, int clk_id)
 
 	while (count--) {
 		clk_prepare_enable(priv->clk[clk_id]);
-#ifdef CONFIG_BOLERO_VER_2P1
-		clk_prepare_enable(priv->clk[clk_id + NPL_CLK_OFFSET]);
-#endif
 	}
 	mutex_unlock(&priv->rsc_clk_lock);
 	return 0;
@@ -184,26 +170,11 @@ void lpass_cdc_clk_rsc_enable_all_clocks(struct device *dev, bool enable)
 		return;
 	}
 	mutex_lock(&priv->rsc_clk_lock);
-#ifdef CONFIG_BOLERO_VER_2P1
-	for (i = 0; i < MAX_CLK - NPL_CLK_OFFSET; i++) {
-#else
 	for (i = 0; i < MAX_CLK; i++) {
-#endif
 		if (enable) {
 			if (priv->clk[i])
 				clk_prepare_enable(priv->clk[i]);
-#ifdef CONFIG_BOLERO_VER_2P1
-			if (priv->clk[i + NPL_CLK_OFFSET])
-				clk_prepare_enable(
-					priv->clk[i + NPL_CLK_OFFSET]);
-#endif
 		} else {
-#ifdef CONFIG_BOLERO_VER_2P1
-			if (priv->clk[i + NPL_CLK_OFFSET] &&
-					__clk_is_enabled(priv->clk[i + NPL_CLK_OFFSET]))
-				clk_disable_unprepare(
-					priv->clk[i + NPL_CLK_OFFSET]);
-#endif
 			if (priv->clk[i] && __clk_is_enabled(priv->clk[i]))
 				clk_disable_unprepare(priv->clk[i]);
 		}
@@ -228,17 +199,6 @@ static int lpass_cdc_clk_rsc_mux0_clk_request(struct lpass_cdc_clk_rsc *priv,
 							__func__, clk_id);
 				goto done;
 			}
-#ifdef CONFIG_BOLERO_VER_2P1
-			if (priv->clk[clk_id + NPL_CLK_OFFSET]) {
-				ret = clk_prepare_enable(
-						priv->clk[clk_id + NPL_CLK_OFFSET]);
-				if (ret < 0) {
-					dev_err_ratelimited(priv->dev, "%s:clk_id %d enable failed\n",
-							__func__, clk_id + NPL_CLK_OFFSET);
-					goto err;
-				}
-			}
-#endif
 		}
 		priv->clk_cnt[clk_id]++;
 	} else {
@@ -249,20 +209,9 @@ static int lpass_cdc_clk_rsc_mux0_clk_request(struct lpass_cdc_clk_rsc *priv,
 			goto done;
 		}
 		priv->clk_cnt[clk_id]--;
-		if (priv->clk_cnt[clk_id] == 0) {
-#ifdef CONFIG_BOLERO_VER_2P1
-			if (priv->clk[clk_id + NPL_CLK_OFFSET])
-				clk_disable_unprepare(
-						priv->clk[clk_id + NPL_CLK_OFFSET]);
-#endif
+		if (priv->clk_cnt[clk_id] == 0)
 			clk_disable_unprepare(priv->clk[clk_id]);
-		}
 	}
-return ret;
-#ifdef CONFIG_BOLERO_VER_2P1
-err:
-	clk_disable_unprepare(priv->clk[clk_id]);
-#endif
 done:
 	return ret;
 }
@@ -277,7 +226,7 @@ static int lpass_cdc_clk_rsc_mux1_clk_request(struct lpass_cdc_clk_rsc *priv,
 	u32 muxsel = 0;
 
 	clk_muxsel = lpass_cdc_clk_rsc_get_clk_muxsel(priv, clk_id);
-	if (!clk_muxsel) {
+	if (!clk_muxsel && (clk_id != VA_CORE_CLK)) {
 		ret = -EINVAL;
 		goto done;
 	}
@@ -298,17 +247,6 @@ static int lpass_cdc_clk_rsc_mux1_clk_request(struct lpass_cdc_clk_rsc *priv,
 					__func__, clk_id);
 				goto err_clk;
 			}
-#ifdef CONFIG_BOLERO_VER_2P1
-			if (priv->clk[clk_id + NPL_CLK_OFFSET]) {
-				ret = clk_prepare_enable(
-						priv->clk[clk_id + NPL_CLK_OFFSET]);
-				if (ret < 0) {
-					dev_err_ratelimited(priv->dev, "%s:clk_id %d enable failed\n",
-							__func__, clk_id + NPL_CLK_OFFSET);
-					goto err_npl_clk;
-				}
-			}
-#endif
 			/*
 			 * Temp SW workaround to address a glitch issue of
 			 * VA GFMux instance responsible for switching from
@@ -349,10 +287,6 @@ static int lpass_cdc_clk_rsc_mux1_clk_request(struct lpass_cdc_clk_rsc *priv,
 					muxsel = ioread32(clk_muxsel);
 				}
 			}
-#ifdef CONFIG_BOLERO_VER_2P1
-			if (priv->clk[clk_id + NPL_CLK_OFFSET])
-				clk_disable_unprepare(priv->clk[clk_id + NPL_CLK_OFFSET]);
-#endif
 			clk_disable_unprepare(priv->clk[clk_id]);
 			if (clk_id != VA_CORE_CLK && !ret)
 				lpass_cdc_clk_rsc_mux0_clk_request(priv,
@@ -360,10 +294,7 @@ static int lpass_cdc_clk_rsc_mux1_clk_request(struct lpass_cdc_clk_rsc *priv,
 		}
 	}
 	return ret;
-#ifdef CONFIG_BOLERO_VER_2P1
-err_npl_clk:
-	clk_disable_unprepare(priv->clk[clk_id]);
-#endif
+
 err_clk:
 	if (clk_id != VA_CORE_CLK)
 		lpass_cdc_clk_rsc_mux0_clk_request(priv, default_clk_id, false);
@@ -740,18 +671,29 @@ static int lpass_cdc_clk_rsc_probe(struct platform_device *pdev)
 err:
 	return ret;
 }
-
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static void lpass_cdc_clk_rsc_remove(struct platform_device *pdev)
+#else
+static int lpass_cdc_clk_rsc_remove(struct platform_device *pdev)
+#endif
 {
+	int rc = 0;
 	struct lpass_cdc_clk_rsc *priv = dev_get_drvdata(&pdev->dev);
 
 	lpass_cdc_unregister_res_clk(&pdev->dev);
 	of_platform_depopulate(&pdev->dev);
-	if (!priv)
-		return;
+	if (!priv) {
+		rc = -EINVAL;
+		goto exit;
+	}
 	mutex_destroy(&priv->rsc_clk_lock);
 	mutex_destroy(&priv->fs_gen_lock);
-
+exit:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+	return;
+#else
+	return rc;
+#endif
 }
 
 static const struct of_device_id lpass_cdc_clk_rsc_dt_match[] = {

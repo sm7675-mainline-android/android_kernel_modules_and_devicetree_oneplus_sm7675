@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/module.h>
@@ -31,6 +31,9 @@
 #include "asoc/bolero-slave-internal.h"
 #include "wcd939x-reg-masks.h"
 #include "wcd939x-reg-shifts.h"
+#include <linux/proc_fs.h>
+#include <linux/version.h>
+
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 #include <linux/soc/qcom/wcd939x-i2c.h>
 #endif
@@ -49,8 +52,10 @@
 #undef pr_err
 #define pr_err pr_err_fb_delay
 #endif
+#define ERR_CNT 10
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
+#define REGDUMP_PRINT_LEN 8
 #define NUM_SWRS_DT_PARAMS 5
 #define WCD939X_VARIANT_ENTRY_SIZE 32
 
@@ -81,6 +86,7 @@
 #define WCD_USBSS_READ false
 #define WCD_USBSS_DP_EN 0x1E
 #define WCD_USBSS_DN_EN 0x21
+#define WCD_USBSS_FSM_OVERRIDE 0x63
 #define P_THRESH_SEL_MASK 0x0E
 #define P_THRESH_SEL_SHIFT 0x01
 #define VTH_4P0 0x04
@@ -167,6 +173,7 @@ static const DECLARE_TLV_DB_SCALE(analog_gain, 0, 25, 1);
 /* Will be set by reading the registers during bind()*/
 static int wcd939x_version = WCD939X_VERSION_2_0;
 
+static int wcd939x_wakeup(void *handle, bool enable);
 static int wcd939x_handle_post_irq(void *data);
 static int wcd939x_reset(struct device *dev);
 static int wcd939x_reset_low(struct device *dev);
@@ -242,7 +249,7 @@ static int wcd939x_hph_compander_get(struct snd_kcontrol *kcontrol,
 					snd_soc_kcontrol_component(kcontrol);
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 
-	int compander = ((struct soc_multi_mixer_control *)
+	int compander = ((struct soc_mixer_control *)
 			kcontrol->private_value)->shift;
 
 	ucontrol->value.integer.value[0] = wcd939x->compander_enabled[compander];
@@ -257,7 +264,7 @@ static int wcd939x_hph_compander_put(struct snd_kcontrol *kcontrol,
 					snd_soc_kcontrol_component(kcontrol);
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 
-	int compander = ((struct soc_multi_mixer_control *)
+	int compander = ((struct soc_mixer_control *)
 			kcontrol->private_value)->shift;
 
 	int value = ucontrol->value.integer.value[0];
@@ -281,12 +288,13 @@ static int wcd939x_hph_xtalk_put(struct snd_kcontrol *kcontrol,
 					snd_soc_kcontrol_component(kcontrol);
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 
-	int xtalk = ((struct soc_multi_mixer_control *)
+	int xtalk = ((struct soc_mixer_control *)
 			kcontrol->private_value)->shift;
 
 	int value = ucontrol->value.integer.value[0];
 
-	if (value < WCD939X_HPH_MAX && value >= 0)
+	if (value < WCD939X_HPH_MAX && value >= 0 && xtalk < WCD939X_HPH_MAX &&
+			xtalk >= 0)
 		wcd939x->xtalk_enabled[xtalk] = value;
 	else {
 		dev_err(component->dev, "%s: Invalid xtalk value = %d\n", __func__, value);
@@ -307,8 +315,13 @@ static int wcd939x_hph_xtalk_get(struct snd_kcontrol *kcontrol,
 					snd_soc_kcontrol_component(kcontrol);
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 
-	int xtalk = ((struct soc_multi_mixer_control *)
+	int xtalk = ((struct soc_mixer_control *)
 			kcontrol->private_value)->shift;
+
+	if (xtalk >= WCD939X_HPH_MAX || xtalk < 0) {
+		dev_err(component->dev, "%s: Invalid xtalk value = %d\n", __func__, xtalk);
+		return -EINVAL;
+	}
 
 	ucontrol->value.integer.value[0] = wcd939x->xtalk_enabled[xtalk];
 
@@ -1009,13 +1022,17 @@ static int wcd939x_config_compander(struct snd_soc_component *component,
 	if (!wcd939x->hph_pcm_enabled)
 		return 0;
 
-	dev_dbg(component->dev, "%s compander_index = %d\n", __func__, compander_indx);
+	dev_dbg(component->dev, "%s compander_enabled[%d]: %d\n", __func__,
+			compander_indx, wcd939x->compander_enabled[compander_indx]);
 
 	if (!wcd939x->compander_enabled[compander_indx]) {
-		if (SND_SOC_DAPM_EVENT_ON(event))
-			gain_source_sel = 0x01;
-		else
-			gain_source_sel = 0x00;
+		gain_source_sel = 0x01;
+
+		/* gain setting to mixer control value (typically 0db) */
+		snd_soc_component_update_bits(component, WCD939X_PA_GAIN_CTL_L, 0x1F,
+				(snd_soc_component_read(component, WCD939X_PA_GAIN_CTL_L) & 0x1F));
+		snd_soc_component_update_bits(component, WCD939X_PA_GAIN_CTL_R, 0x1F,
+				(snd_soc_component_read(component, WCD939X_PA_GAIN_CTL_R) & 0x1F));
 
 		if (compander_indx == WCD939X_HPHL) {
 			snd_soc_component_update_bits(component,
@@ -1026,6 +1043,16 @@ static int wcd939x_config_compander(struct snd_soc_component *component,
 		}
 		wcd939x_config_2Vpk_mode(component, wcd939x, SET_HPH_GAIN_2VPK);
 		return 0;
+	}
+
+	if (wcd939x->compander_enabled[compander_indx]) {
+		if (compander_indx == WCD939X_HPHL) {
+			snd_soc_component_update_bits(component,
+				REG_FIELD_VALUE(L_EN, GAIN_SOURCE_SEL, 0)); /* AUTO */
+		} else if (compander_indx == WCD939X_HPHR) {
+			snd_soc_component_update_bits(component,
+				REG_FIELD_VALUE(R_EN, GAIN_SOURCE_SEL, 0));
+		}
 	}
 
 	if (compander_indx == WCD939X_HPHL)
@@ -1058,16 +1085,23 @@ static int wcd939x_config_compander(struct snd_soc_component *component,
 				WCD939X_CDC_COMP_CTL_0, comp_en_mask_val, comp_en_mask_val);
 
 	} else if (SND_SOC_DAPM_EVENT_OFF(event)) {
-			snd_soc_component_update_bits(component,
-				WCD939X_CDC_COMP_CTL_0, comp_en_mask_val, 0x00);
-			snd_soc_component_update_bits(component,
-				comp_ctl0_reg , 0x01, 0x00);
-			if (compander_indx == WCD939X_HPHL)
-				snd_soc_component_update_bits(component,
-						REG_FIELD_VALUE(L_EN, GAIN_SOURCE_SEL, 0x0));
-			if (compander_indx == WCD939X_HPHR)
-				snd_soc_component_update_bits(component,
-						REG_FIELD_VALUE(R_EN, GAIN_SOURCE_SEL, 0x0));
+		/* disable both companders whichever(L/R) power down comes first */
+		snd_soc_component_update_bits(component,
+				WCD939X_CDC_COMP_CTL_0, 0x03, 0x00);
+
+		/* gain setting to 0db */
+		snd_soc_component_update_bits(component, WCD939X_PA_GAIN_CTL_L,
+				0x1F, 0x04);
+		snd_soc_component_update_bits(component, WCD939X_PA_GAIN_CTL_R,
+				0x1F, 0x04);
+
+		/* set gain source selection to REGISTER */
+		snd_soc_component_update_bits(component,
+				REG_FIELD_VALUE(L_EN, GAIN_SOURCE_SEL, 0x1)); /* REGISTER */
+		snd_soc_component_update_bits(component,
+				REG_FIELD_VALUE(R_EN, GAIN_SOURCE_SEL, 0x1)); /* REGISTER */
+
+		snd_soc_component_update_bits(component, comp_ctl0_reg, 0x03, 0x02);
 	}
 
 	return 0;
@@ -1560,7 +1594,8 @@ static int wcd939x_codec_enable_hphr_pa(struct snd_soc_dapm_widget *w,
 					REG_FIELD_VALUE(PDM_WD_CTL1, PDM_WD_EN, 0x00));
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 		if (wcd939x->mbhc->wcd_mbhc.mbhc_cfg->enable_usbc_analog &&
-			!(snd_soc_component_read(component, WCD939X_HPH) & 0XC0))
+			(!(snd_soc_component_read(component, WCD939X_HPH) & 0XC0)) &&
+			wcd939x->adc_count == 0)
 			wcd_usbss_audio_config(NULL, WCD_USBSS_CONFIG_TYPE_POWER_MODE, 1);
 #endif
 		wcd_cls_h_fsm(component, &wcd939x->clsh_info,
@@ -1715,7 +1750,8 @@ static int wcd939x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
 					REG_FIELD_VALUE(PDM_WD_CTL0, PDM_WD_EN, 0x00));
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 		if (wcd939x->mbhc->wcd_mbhc.mbhc_cfg->enable_usbc_analog &&
-			!(snd_soc_component_read(component, WCD939X_HPH) & 0XC0))
+			(!(snd_soc_component_read(component, WCD939X_HPH) & 0XC0)) &&
+			wcd939x->adc_count == 0)
 			wcd_usbss_audio_config(NULL, WCD_USBSS_CONFIG_TYPE_POWER_MODE, 1);
 #endif
 		wcd_cls_h_fsm(component, &wcd939x->clsh_info,
@@ -2154,27 +2190,27 @@ static int wcd939x_tx_swr_ctrl(struct snd_soc_dapm_widget *w,
 	/* power mode is applicable only to analog mics */
 	if (strnstr(w->name, "ADC", sizeof("ADC"))) {
 		/* Get channel rate */
-		rate = wcd939x_get_clk_rate(wcd939x->tx_mode[w->shift - ADC1]);
+		rate = wcd939x_get_clk_rate(wcd939x->tx_mode[w->shift]);
 	}
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
 		/* Check AMIC2 is connected to ADC2 to take an action on BCS */
-		if (w->shift == ADC2 &&
-			(((snd_soc_component_read(component, WCD939X_TX_CH12_MUX) &
-				   0x38) >> 3)  == 0x2)) {
-			if (!wcd939x->bcs_dis) {
-				wcd939x_tx_connect_port(component, MBHC,
-					SWR_CLK_RATE_4P8MHZ, true);
-				set_bit(AMIC2_BCS_ENABLE, &wcd939x->status_mask);
-			}
-		}
 		if (strnstr(w->name, "ADC", sizeof("ADC"))) {
-			set_bit(w->shift - ADC1, &wcd939x->status_mask);
-			wcd939x_tx_connect_port(component, w->shift, rate,
+			if (w->shift == WCD_ADC2 &&
+				(((snd_soc_component_read(component, WCD939X_TX_CH12_MUX) &
+					   0x38) >> 3)  == 0x2)) {
+				if (!wcd939x->bcs_dis) {
+					wcd939x_tx_connect_port(component, MBHC,
+						SWR_CLK_RATE_4P8MHZ, true);
+					set_bit(AMIC2_BCS_ENABLE, &wcd939x->status_mask);
+				}
+			}
+			set_bit(w->shift, &wcd939x->status_mask);
+			wcd939x_tx_connect_port(component, w->shift + ADC1, rate,
 					true);
 		} else {
-			wcd939x_tx_connect_port(component, w->shift,
+			wcd939x_tx_connect_port(component, w->shift + DMIC0,
 					SWR_CLK_RATE_2P4MHZ, true);
 		}
 		break;
@@ -2325,6 +2361,14 @@ static int wcd939x_codec_enable_adc(struct snd_soc_dapm_widget *w,
 		wcd939x->tx_swr_dev->dev_num) ? 0 : 1);
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround for mic mute or headset not detect issue after ESD. */
+		if (wcd939x->mbhc &&
+			wcd939x->mbhc->wcd_mbhc.mbhc_cb &&
+			wcd939x->mbhc->wcd_mbhc.mbhc_cb->check_corrupted) {
+			wcd939x->mbhc->wcd_mbhc.mbhc_cb->check_corrupted(&wcd939x->mbhc->wcd_mbhc);
+		}
+#endif /* OPLUS_ARCH_EXTENDS */
 		wcd939x->adc_count++;
 		if (test_bit(WCD_ADC1, &wcd939x->status_mask) ||
 			test_bit(WCD_ADC1_MODE, &wcd939x->status_mask))
@@ -2433,6 +2477,12 @@ static int wcd939x_enable_req(struct snd_soc_dapm_widget *w,
 				REG_FIELD_VALUE(CDC_DIG_CLK_CTL, TXD0_CLK_EN, 0x01));
 			break;
 		case 1:
+#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
+		/* update USBSS power mode for AATC */
+		if (wcd939x->mbhc->wcd_mbhc.mbhc_cfg->enable_usbc_analog)
+			wcd_usbss_audio_config(NULL, WCD_USBSS_CONFIG_TYPE_POWER_MODE,
+				4);
+#endif
 			snd_soc_component_update_bits(component,
 				WCD939X_CDC_TX_ANA_MODE_0_1, 0xF0,
 				mode << 4);
@@ -2492,9 +2542,43 @@ static int wcd939x_enable_req(struct snd_soc_dapm_widget *w,
 					REG_FIELD_VALUE(CDC_ANA_CLK_CTL, ANA_TX_DIV2_CLK_EN, 0x00));
 			snd_soc_component_update_bits(component,
 					REG_FIELD_VALUE(CDC_ANA_CLK_CTL, ANA_TX_CLK_EN, 0x00));
+#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
+			if (wcd939x->mbhc->wcd_mbhc.mbhc_cfg->enable_usbc_analog &&
+				(!(snd_soc_component_read(component, WCD939X_HPH) & 0XC0)) &&
+				wcd939x->adc_count == 0)
+				wcd_usbss_audio_config(NULL, WCD_USBSS_CONFIG_TYPE_POWER_MODE, 1);
+#endif
 		}
 		break;
 	};
+	return ret;
+}
+
+int wcd939x_micb_external_event(struct device *dev, int micb_num, bool req)
+{
+	struct wcd939x_priv *wcd939x;
+	int ret = 0;
+
+	if (!dev)
+		return -EINVAL;
+
+	if ((micb_num <= 0) || (micb_num > WCD939X_MAX_MICBIAS))
+		return -EINVAL;
+
+	wcd939x = dev_get_drvdata(dev);
+	if (!wcd939x)
+		return -EINVAL;
+
+	if (req) {
+		wcd939x_wakeup(wcd939x, true);
+		ret = wcd939x_micbias_control(wcd939x->component, micb_num, MICB_ENABLE, false);
+		wcd939x_wakeup(wcd939x, false);
+	} else {
+		wcd939x_wakeup(wcd939x, true);
+		ret = wcd939x_micbias_control(wcd939x->component, micb_num, MICB_DISABLE, false);
+		wcd939x_wakeup(wcd939x, false);
+	}
+
 	return ret;
 }
 
@@ -2777,6 +2861,11 @@ static int wcd939x_event_notify(struct notifier_block *block,
 						     NULL);
 		wcd939x->mbhc->wcd_mbhc.deinit_in_progress = true;
 		mbhc = &wcd939x->mbhc->wcd_mbhc;
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for fix headset not correct after ssr */
+		mbhc->plug_before_ssr = mbhc->current_plug;
+		pr_info("%s: mbhc->plug_before_ssr=%d\n", __func__, mbhc->plug_before_ssr);
+#endif /* OPLUS_ARCH_EXTENDS */
 		wcd939x->usbc_hs_status = get_usbc_hs_status(component,
 						mbhc->mbhc_cfg);
 		wcd939x_mbhc_ssr_down(wcd939x->mbhc, component);
@@ -3208,6 +3297,11 @@ static int wcd939x_tx_mode_put(struct snd_kcontrol *kcontrol,
 		return ret;
 
 	mode_val = ucontrol->value.enumerated.item[0];
+	if (wcd939x->tx_mode[path] == ADC_MODE_HIFI && mode_val != ADC_MODE_INVALID) {
+		dev_dbg(component->dev, "%s: mode: %d\n", __func__,
+			 wcd939x->tx_mode[path]);
+		return 0;
+	}
 
 	dev_dbg(component->dev, "%s: mode: %d\n", __func__, mode_val);
 
@@ -3326,9 +3420,9 @@ static int wcd939x_get_compander(struct snd_kcontrol *kcontrol,
 				snd_soc_kcontrol_component(kcontrol);
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 	bool hphr;
-	struct soc_multi_mixer_control *mc;
+	struct soc_mixer_control *mc;
 
-	mc = (struct soc_multi_mixer_control *)(kcontrol->private_value);
+	mc = (struct soc_mixer_control *)(kcontrol->private_value);
 	hphr = mc->shift;
 
 	ucontrol->value.integer.value[0] = hphr ? wcd939x->comp2_enable :
@@ -3344,9 +3438,9 @@ static int wcd939x_set_compander(struct snd_kcontrol *kcontrol,
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 	int value = ucontrol->value.integer.value[0];
 	bool hphr;
-	struct soc_multi_mixer_control *mc;
+	struct soc_mixer_control *mc;
 
-	mc = (struct soc_multi_mixer_control *)(kcontrol->private_value);
+	mc = (struct soc_mixer_control *)(kcontrol->private_value);
 	hphr = mc->shift;
 	if (hphr)
 		wcd939x->comp2_enable = value;
@@ -3537,7 +3631,7 @@ static int wcd939x_tx_master_ch_put(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 
 	dev_dbg(component->dev, "%s: slave_ch_idx: %d", __func__, slave_ch_idx);
-	dev_dbg(component->dev, "%s: ucontrol->value.enumerated.item[0] = %ld\n",
+	dev_dbg(component->dev, "%s: ucontrol->value.enumerated.item[0] = %i\n",
 			__func__, ucontrol->value.enumerated.item[0]);
 
 	idx = ucontrol->value.enumerated.item[0];
@@ -3618,6 +3712,46 @@ static const char * const rx_hph_mode_mux_text[] = {
 static const struct soc_enum rx_hph_mode_mux_enum =
 	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(rx_hph_mode_mux_text),
 			    rx_hph_mode_mux_text);
+
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for ssr with rus */
+static int wcd_ssr_enable = 0;
+static const char * const wcd_ssr_switch_text[] = {"Disable", "Enable"};
+static const struct soc_enum wcd_ssr_switch_enum =
+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(wcd_ssr_switch_text),
+			    wcd_ssr_switch_text);
+
+static int wcd939x_ssr_switch_get(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+				snd_soc_kcontrol_component(kcontrol);
+	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
+
+	if (wcd939x->mbhc) {
+		ucontrol->value.integer.value[0] = wcd939x->mbhc->wcd_mbhc.ssr_enable;
+	} else {
+		ucontrol->value.integer.value[0] = wcd_ssr_enable;
+	}
+
+	return 0;
+}
+
+static int wcd939x_ssr_switch_put(struct snd_kcontrol *kcontrol,
+				 struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+			snd_soc_kcontrol_component(kcontrol);
+	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
+
+	wcd_ssr_enable = ucontrol->value.integer.value[0];
+	if (wcd939x->mbhc) {
+		wcd939x->mbhc->wcd_mbhc.ssr_enable = wcd_ssr_enable;
+	}
+
+	return 0;
+}
+#endif /* OPLUS_ARCH_EXTENDS */
 
 static const struct snd_kcontrol_new wcd9390_snd_controls[] = {
 	SOC_ENUM_EXT("EAR PA GAIN", wcd939x_ear_pa_gain_enum,
@@ -3711,6 +3845,11 @@ static const struct snd_kcontrol_new wcd939x_snd_controls[] = {
 			wcd939x_tx_master_ch_get, wcd939x_tx_master_ch_put),
 	SOC_ENUM_EXT("DMIC7 ChMap", tx_master_ch_enum,
 			wcd939x_tx_master_ch_get, wcd939x_tx_master_ch_put),
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for ssr with rus */
+	SOC_ENUM_EXT("WCD_SSR_SWITCH", wcd_ssr_switch_enum,
+			wcd939x_ssr_switch_get, wcd939x_ssr_switch_put),
+#endif /* OPLUS_ARCH_EXTENDS */
 };
 
 static const struct snd_kcontrol_new adc1_switch[] = {
@@ -3769,10 +3908,6 @@ static const struct snd_kcontrol_new va_amic5_switch[] = {
 	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0)
 };
 
-static const struct snd_kcontrol_new dmic0_switch[] = {
-	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0)
-};
-
 static const struct snd_kcontrol_new dmic1_switch[] = {
 	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0)
 };
@@ -3798,6 +3933,10 @@ static const struct snd_kcontrol_new dmic6_switch[] = {
 };
 
 static const struct snd_kcontrol_new dmic7_switch[] = {
+	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0)
+};
+
+static const struct snd_kcontrol_new dmic8_switch[] = {
 	SOC_DAPM_SINGLE("Switch", SND_SOC_NOPM, 0, 1, 0)
 };
 
@@ -3933,28 +4072,28 @@ static const struct snd_soc_dapm_widget wcd939x_dapm_widgets[] = {
 	SND_SOC_DAPM_ADC_E("ADC4", NULL, SND_SOC_NOPM, 3, 0,
 				wcd939x_codec_enable_adc,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC0", NULL, SND_SOC_NOPM, 0, 0,
+	SND_SOC_DAPM_ADC_E("DMIC1", NULL, SND_SOC_NOPM, 0, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC1", NULL, SND_SOC_NOPM, 1, 0,
+	SND_SOC_DAPM_ADC_E("DMIC2", NULL, SND_SOC_NOPM, 1, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC2", NULL, SND_SOC_NOPM, 2, 0,
+	SND_SOC_DAPM_ADC_E("DMIC3", NULL, SND_SOC_NOPM, 2, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC3", NULL, SND_SOC_NOPM, 3, 0,
+	SND_SOC_DAPM_ADC_E("DMIC4", NULL, SND_SOC_NOPM, 3, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC4", NULL, SND_SOC_NOPM, 4, 0,
+	SND_SOC_DAPM_ADC_E("DMIC5", NULL, SND_SOC_NOPM, 4, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC5", NULL, SND_SOC_NOPM, 5, 0,
+	SND_SOC_DAPM_ADC_E("DMIC6", NULL, SND_SOC_NOPM, 5, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC6", NULL, SND_SOC_NOPM, 6, 0,
+	SND_SOC_DAPM_ADC_E("DMIC7", NULL, SND_SOC_NOPM, 6, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_ADC_E("DMIC7", NULL, SND_SOC_NOPM, 7, 0,
+	SND_SOC_DAPM_ADC_E("DMIC8", NULL, SND_SOC_NOPM, 7, 0,
 				wcd939x_codec_enable_dmic,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 
@@ -4010,50 +4149,50 @@ static const struct snd_soc_dapm_widget wcd939x_dapm_widgets[] = {
 	SND_SOC_DAPM_MUX("ADC4 MUX", SND_SOC_NOPM, 0, 0,
 				&tx_adc4_mux),
 	/*tx mixers*/
-	SND_SOC_DAPM_MIXER_E("ADC1_MIXER", SND_SOC_NOPM, ADC1, 0,
+	SND_SOC_DAPM_MIXER_E("ADC1_MIXER", SND_SOC_NOPM, WCD_ADC1, 0,
 				adc1_switch, ARRAY_SIZE(adc1_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("ADC2_MIXER", SND_SOC_NOPM, ADC2, 0,
+	SND_SOC_DAPM_MIXER_E("ADC2_MIXER", SND_SOC_NOPM, WCD_ADC2, 0,
 				adc2_switch, ARRAY_SIZE(adc2_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("ADC3_MIXER", SND_SOC_NOPM, ADC3, 0, adc3_switch,
+	SND_SOC_DAPM_MIXER_E("ADC3_MIXER", SND_SOC_NOPM, WCD_ADC3, 0, adc3_switch,
 				ARRAY_SIZE(adc3_switch), wcd939x_tx_swr_ctrl,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("ADC4_MIXER", SND_SOC_NOPM, ADC4, 0, adc4_switch,
+	SND_SOC_DAPM_MIXER_E("ADC4_MIXER", SND_SOC_NOPM, WCD_ADC4, 0, adc4_switch,
 				ARRAY_SIZE(adc4_switch), wcd939x_tx_swr_ctrl,
 				SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC0_MIXER", SND_SOC_NOPM, DMIC0,
-				0, dmic0_switch, ARRAY_SIZE(dmic0_switch),
-				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
-				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC1_MIXER", SND_SOC_NOPM, DMIC1,
+	SND_SOC_DAPM_MIXER_E("DMIC1_MIXER", SND_SOC_NOPM, 0,
 				0, dmic1_switch, ARRAY_SIZE(dmic1_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC2_MIXER", SND_SOC_NOPM, DMIC2,
+	SND_SOC_DAPM_MIXER_E("DMIC2_MIXER", SND_SOC_NOPM, 1,
 				0, dmic2_switch, ARRAY_SIZE(dmic2_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC3_MIXER", SND_SOC_NOPM, DMIC3,
+	SND_SOC_DAPM_MIXER_E("DMIC3_MIXER", SND_SOC_NOPM, 2,
 				0, dmic3_switch, ARRAY_SIZE(dmic3_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC4_MIXER", SND_SOC_NOPM, DMIC4,
+	SND_SOC_DAPM_MIXER_E("DMIC4_MIXER", SND_SOC_NOPM, 3,
 				0, dmic4_switch, ARRAY_SIZE(dmic4_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC5_MIXER", SND_SOC_NOPM, DMIC5,
+	SND_SOC_DAPM_MIXER_E("DMIC5_MIXER", SND_SOC_NOPM, 4,
 				0, dmic5_switch, ARRAY_SIZE(dmic5_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC6_MIXER", SND_SOC_NOPM, DMIC6,
+	SND_SOC_DAPM_MIXER_E("DMIC6_MIXER", SND_SOC_NOPM, 5,
 				0, dmic6_switch, ARRAY_SIZE(dmic6_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MIXER_E("DMIC7_MIXER", SND_SOC_NOPM, DMIC7,
+	SND_SOC_DAPM_MIXER_E("DMIC7_MIXER", SND_SOC_NOPM, 6,
 				0, dmic7_switch, ARRAY_SIZE(dmic7_switch),
+				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
+				SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MIXER_E("DMIC8_MIXER", SND_SOC_NOPM, 7,
+				0, dmic8_switch, ARRAY_SIZE(dmic8_switch),
 				wcd939x_tx_swr_ctrl, SND_SOC_DAPM_PRE_PMU |
 				SND_SOC_DAPM_POST_PMD),
 	/* micbias widgets*/
@@ -4249,9 +4388,6 @@ static const struct snd_soc_dapm_route wcd939x_audio_map[] = {
 	{"ADC4 MUX", "CH4_AMIC4", "AMIC4_MIXER"},
 	{"ADC4 MUX", "CH4_AMIC5", "AMIC5_MIXER"},
 
-	{"WCD_TX_OUTPUT", NULL, "DMIC0_MIXER"},
-	{"DMIC0_MIXER", "Switch", "DMIC0"},
-
 	{"WCD_TX_OUTPUT", NULL, "DMIC1_MIXER"},
 	{"DMIC1_MIXER", "Switch", "DMIC1"},
 
@@ -4272,6 +4408,9 @@ static const struct snd_soc_dapm_route wcd939x_audio_map[] = {
 
 	{"WCD_TX_OUTPUT", NULL, "DMIC7_MIXER"},
 	{"DMIC7_MIXER", "Switch", "DMIC7"},
+
+	{"WCD_TX_OUTPUT", NULL, "DMIC8_MIXER"},
+	{"DMIC8_MIXER", "Switch", "DMIC8"},
 
 	{"IN1_HPHL", NULL, "WCD_RX_DUMMY"},
 	{"IN1_HPHL", NULL, "VDD_BUCK"},
@@ -4524,8 +4663,84 @@ done:
 	return rc;
 }
 
+static int regdump_read(struct regmap *map, int baseReg, int endReg,
+		char __user *user_buf, size_t count, loff_t *ppos)
+{
+	int i = 0, ret = 0;
+	size_t pos = 0;
+	char *buf;
+	unsigned int reg_val = 0, reg_len = 0;
+	unsigned int reg_val_len = 0, regdump_wr_len = 0;
+
+	i  = ((int) *ppos + baseReg);
+
+	buf = kzalloc(count, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	reg_len = scnprintf(buf, count, "%x", endReg);
+	reg_val_len = 2 * DIV_ROUND_UP(REGDUMP_PRINT_LEN, 8);
+	regdump_wr_len = reg_len + reg_val_len + 3;
+
+	/* Disable reading/writing from regmap-cache */
+	regcache_cache_bypass(map, true);
+	for (; i >= 0 && i <= endReg; i++) {
+
+		/*
+		 * Check not to overwrite the buffer, by ensuring we have
+		 * space for writing next register data
+		 *
+		 * this is scalable if we use proc or any other fs interface
+		 * as count would take the buf_size passed from userspace
+		 */
+		if ((pos + regdump_wr_len) >= count)
+			break;
+		scnprintf(buf+pos, count-pos, "%.*x: ", reg_len, i);
+		pos += reg_len + 2;
+		ret = regmap_read(map, i, &reg_val);
+		if (ret == 0)
+			scnprintf(buf+pos, count-pos, "%.*x", reg_val_len, reg_val);
+		else
+			memset(buf+pos, 'X', reg_val_len);
+
+		pos +=  reg_val_len;
+		buf[pos++] = '\n';
+		*ppos += 1;
+	}
+	/* Enable reading/writing from regmap-cache */
+	regcache_cache_bypass(map, false);
+
+	ret = pos;
+	if (copy_to_user(user_buf, buf, pos))
+		ret = -EFAULT;
+
+	kfree(buf);
+	return ret;
+}
+
+static ssize_t wcd939x_proc_read(struct file *filep, char __user *buf, size_t size, loff_t *ppos)
+{
+	ssize_t ret = 0;
+	struct wcd939x_priv *wcd939x = NULL;
+
+	if (!size || !filep || !ppos || !buf || *ppos < 0)
+		return -EINVAL;
+
+	wcd939x = pde_data(file_inode(filep));
+	if (!wcd939x)
+		return -EINVAL;
+
+	ret = regdump_read(wcd939x->regmap, WCD939X_BASE, WCD939X_MAX_REGISTER, buf, size, ppos);
+	return ret;
+}
+
+static const struct proc_ops wcd939x_proc_ops = {
+	.proc_read = wcd939x_proc_read,
+};
+
 static int wcd939x_soc_codec_probe(struct snd_soc_component *component)
 {
+	struct proc_dir_entry *wcd939x_proc_regdump_file = NULL;
 	struct wcd939x_priv *wcd939x = snd_soc_component_get_drvdata(component);
 	struct snd_soc_dapm_context *dapm =
 			snd_soc_component_get_dapm(component);
@@ -4541,6 +4756,21 @@ static int wcd939x_soc_codec_probe(struct snd_soc_component *component)
 	snd_soc_component_init_regmap(component, wcd939x->regmap);
 
 	devm_regmap_qti_debugfs_register(&wcd939x->tx_swr_dev->dev, wcd939x->regmap);
+
+	wcd939x->wcd939x_proc_entry = proc_mkdir("wcd939x_reginfo", NULL);
+	if (wcd939x->wcd939x_proc_entry) {
+		wcd939x_proc_regdump_file = proc_create_data("wcd939x_regdump", 0444,
+				wcd939x->wcd939x_proc_entry, &wcd939x_proc_ops, wcd939x);
+		if (!wcd939x_proc_regdump_file) {
+			dev_err(component->dev,
+					"%s: error creating proc reg read interface\n",
+					__func__);
+			proc_remove(wcd939x->wcd939x_proc_entry);
+			wcd939x->wcd939x_proc_entry = NULL;
+		}
+	} else {
+		dev_err(component->dev, "%s: error creating proc dir interface\n", __func__);
+	}
 
 	/*Harmonium contains only one variant i.e wcd9395*/
 	wcd939x->variant = WCD9395;
@@ -4598,6 +4828,10 @@ static int wcd939x_soc_codec_probe(struct snd_soc_component *component)
 
 	wcd_cls_h_init(&wcd939x->clsh_info);
 	wcd939x_init_reg(component);
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for ssr with rus */
+	wcd939x->mbhc->wcd_mbhc.ssr_enable = wcd_ssr_enable;
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	if (wcd939x->variant == WCD9390) {
 		ret = snd_soc_add_component_controls(component, wcd9390_snd_controls,
@@ -4650,6 +4884,10 @@ static void wcd939x_soc_codec_remove(struct snd_soc_component *component)
 			__func__);
 		return;
 	}
+
+	if (wcd939x->wcd939x_proc_entry)
+		proc_remove(wcd939x->wcd939x_proc_entry);
+
 	if (wcd939x->register_notifier)
 		wcd939x->register_notifier(wcd939x->handle,
 						&wcd939x->nblock,
@@ -4690,10 +4928,16 @@ static struct snd_soc_component_driver soc_codec_dev_wcd939x = {
 	.resume = wcd939x_soc_codec_resume,
 };
 
+#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 static void wcd_usbss_set_ovp_threshold(u32 threshold)
 {
 	uint32_t ovp_regs[2][2] = {{WCD_USBSS_DP_EN, 0x00}, {WCD_USBSS_DN_EN, 0x00}};
+	uint32_t fsm_4p0_regs[][2] = { {WCD_USBSS_FSM_OVERRIDE, 0x77} };
+	uint32_t fsm_4p2_regs[][2] = { {WCD_USBSS_FSM_OVERRIDE, 0x7f} };
 
+	if (threshold == VTH_4P0)
+		wcd_usbss_register_update(fsm_4p0_regs, WCD_USBSS_WRITE,
+					ARRAY_SIZE(fsm_4p0_regs));
 	/* Get current register values */
 	wcd_usbss_register_update(ovp_regs, WCD_USBSS_READ, ARRAY_SIZE(ovp_regs));
 	/* Overwrite OVP tresholds */
@@ -4703,7 +4947,11 @@ static void wcd_usbss_set_ovp_threshold(u32 threshold)
 	ovp_regs[1][1] |= (threshold << P_THRESH_SEL_SHIFT);
 	/* Write updated register values */
 	wcd_usbss_register_update(ovp_regs, WCD_USBSS_WRITE, ARRAY_SIZE(ovp_regs));
+	if (threshold == VTH_4P2)
+		wcd_usbss_register_update(fsm_4p2_regs, WCD_USBSS_WRITE,
+					ARRAY_SIZE(fsm_4p2_regs));
 }
+#endif
 
 static int wcd939x_reset(struct device *dev)
 {
@@ -4734,11 +4982,25 @@ static int wcd939x_reset(struct device *dev)
 #endif
 
 	rc = msm_cdc_pinctrl_select_sleep_state(wcd939x->rst_np);
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+	if (rc) {
+		if (wcd939x->mbhc == NULL) {
+			dev_err_not_fb(dev, "%s: wcd sleep state request fail! rc:%d\n",
+					__func__, rc);
+		} else {
+			dev_err_ratelimited(dev, "%s: wcd sleep state request fail!\n",
+					__func__);
+		}
+		return -EPROBE_DEFER;
+	}
+#else /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 	if (rc) {
 		dev_err_ratelimited(dev, "%s: wcd sleep state request fail!\n",
 				__func__);
 		return -EPROBE_DEFER;
 	}
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+
 	/* 20us sleep required after pulling the reset gpio to LOW */
 	usleep_range(80, 85);
 
@@ -5107,10 +5369,11 @@ static void wcd939x_dt_parse_usbcss_hs_info(struct device *dev,
 	else
 		usbcss_hs->gnd.gnd_ext_fet_min_mohms = GND_EXT_FET_MARGIN_MOHMS;
 
-#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
+#ifdef CONFIG_QCOM_WCD_USBSS_I2C
 	/* Set linearizer calibration codes to be sourced from SW */
 	wcd_usbss_linearizer_rdac_cal_code_select(LINEARIZER_SOURCE_SW);
 #endif
+
 }
 
 static int wcd939x_reset_low(struct device *dev)
@@ -5258,15 +5521,40 @@ static void wcd939x_update_regmap_cache(struct wcd939x_priv *wcd939x)
 	}
 }
 
+static int wcd939x_handle_swrslv_reset(void *handle)
+{
+	struct wcd939x_priv *wcd939x = (struct wcd939x_priv *)handle;
+
+	u32 sts1 = 0, sts2 = 0, sts3 = 0;
+
+	if (!wcd939x) {
+		pr_err("%s: slave device is not available\n", __func__);
+		return -EINVAL;
+	}
+	regmap_read(wcd939x->regmap, WCD939X_INTR_STATUS_0, &sts1);
+	regmap_read(wcd939x->regmap, WCD939X_INTR_STATUS_1, &sts2);
+	regmap_read(wcd939x->regmap, WCD939X_INTR_STATUS_2, &sts3);
+
+	pr_debug("%s: Interrupt status: STATUS_0 0x%X, STATUS_1 0x%X, STATUS_2 0x%X\n",
+		       __func__, sts1, sts2, sts3);
+	regmap_write(wcd939x->regmap, WCD939X_INTR_CLEAR_0, 0);
+	regmap_write(wcd939x->regmap, WCD939X_INTR_CLEAR_1, 0);
+	regmap_write(wcd939x->regmap, WCD939X_INTR_CLEAR_2, 0);
+
+	return 0;
+}
+
 static int wcd939x_bind(struct device *dev)
 {
 	int ret = 0, i = 0;
-	struct wcd939x_pdata *pdata = dev_get_platdata(dev);
-	struct wcd939x_priv *wcd939x = dev_get_drvdata(dev);
-	u8 id1 = 0, status1 = 0;
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 	int val = 0;
 #endif
+
+	struct wcd939x_pdata *pdata = dev_get_platdata(dev);
+	struct wcd939x_priv *wcd939x = dev_get_drvdata(dev);
+	u8 id1 = 0, status1 = 0;
+
 	/*
 	 * Add 5msec delay to provide sufficient time for
 	 * soundwire auto enumeration of slave devices as
@@ -5372,6 +5660,19 @@ static int wcd939x_bind(struct device *dev)
 	}
 	wcd939x->dev_up = true;
 
+	/* Register notifier with wcd939x slave. */
+	if (wcd939x_slave_register_notify(wcd939x->tx_swr_dev,
+		wcd939x_handle_swrslv_reset, wcd939x))
+		dev_dbg(dev, "%s: wcd939x_slave_register_notify register Success!!\n", __func__);
+
+
+	/* Register Micbias regulator */
+	ret = wcd_init_mb_regulator(dev);
+	if (ret < 0) {
+		dev_err(dev, "Initialize wcd mb regulator failed, rc = %d\n",
+				ret);
+		ret = 0;
+	}
 	return ret;
 err_irq:
 	wcd_irq_exit(&wcd939x->irq_info, wcd939x->virq);
@@ -5545,10 +5846,18 @@ static int wcd939x_probe(struct platform_device *pdev)
 		goto err_lock_init;
 
 	ret = wcd939x_reset(dev);
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+	dev_err_count_ratelimited_fb_delay(ret, ERR_CNT, dev, "%s: wcd reset failed!\n", __func__);
+	if (ret == -EPROBE_DEFER) {
+		dev_err_not_fb(dev, "%s: wcd reset failed!\n", __func__);
+		goto err_lock_init;
+	}
+#else /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 	if (ret == -EPROBE_DEFER) {
 		dev_err(dev, "%s: wcd reset failed!\n", __func__);
 		goto err_lock_init;
 	}
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 	wcd939x->wakeup = wcd939x_wakeup;
 
@@ -5562,7 +5871,11 @@ err:
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static void wcd939x_remove(struct platform_device *pdev)
+#else
+static int wcd939x_remove(struct platform_device *pdev)
+#endif
 {
 	struct wcd939x_priv *wcd939x = NULL;
 
@@ -5572,6 +5885,9 @@ static void wcd939x_remove(struct platform_device *pdev)
 	mutex_destroy(&wcd939x->wakeup_lock);
 	dev_set_drvdata(&pdev->dev, NULL);
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0)
+	return 0;
+#endif
 }
 
 #ifdef CONFIG_PM_SLEEP

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/module.h>
@@ -33,6 +33,9 @@
 #include "internal.h"
 #include "asoc/bolero-slave-internal.h"
 #include <linux/qti-regmap-debugfs.h>
+#include <linux/proc_fs.h>
+
+#define REGDUMP_PRINT_LEN 8
 
 #define T1_TEMP -10
 #define T2_TEMP 150
@@ -1309,11 +1312,14 @@ static int wsa884x_enable_swr_dac_port(struct snd_soc_dapm_widget *w,
 			ch_rate[num_port] = SWR_CLK_RATE_4P8MHZ;
 		++num_port;
 
-		wsa884x_set_port(component, SWR_COMP_PORT,
-				&port_id[num_port], &num_ch[num_port],
-				&ch_mask[num_port], &ch_rate[num_port],
-				&port_type[num_port]);
-		++num_port;
+		if (wsa884x->comp_enable) {
+			wsa884x_set_port(component, SWR_COMP_PORT,
+					&port_id[num_port], &num_ch[num_port],
+					&ch_mask[num_port], &ch_rate[num_port],
+					&port_type[num_port]);
+			++num_port;
+			set_bit(COMP_PORT_EN_STATUS_BIT, &wsa884x->port_status_mask);
+		}
 		if (wsa884x->pbr_enable) {
 			wsa884x_set_port(component, SWR_PBR_PORT,
 					&port_id[num_port], &num_ch[num_port],
@@ -1352,12 +1358,15 @@ static int wsa884x_enable_swr_dac_port(struct snd_soc_dapm_widget *w,
 				&port_type[num_port]);
 		++num_port;
 
-		wsa884x_set_port(component, SWR_COMP_PORT,
-				&port_id[num_port], &num_ch[num_port],
-				&ch_mask[num_port], &ch_rate[num_port],
-				&port_type[num_port]);
-		++num_port;
-
+		if (wsa884x->comp_enable &&
+			test_bit(COMP_PORT_EN_STATUS_BIT, &wsa884x->port_status_mask)) {
+			wsa884x_set_port(component, SWR_COMP_PORT,
+					&port_id[num_port], &num_ch[num_port],
+					&ch_mask[num_port], &ch_rate[num_port],
+					&port_type[num_port]);
+			++num_port;
+			clear_bit(COMP_PORT_EN_STATUS_BIT, &wsa884x->port_status_mask);
+		}
 		if (wsa884x->pbr_enable &&
 			test_bit(PBR_PORT_EN_STATUS_BIT, &wsa884x->port_status_mask)) {
 			wsa884x_set_port(component, SWR_PBR_PORT,
@@ -1705,20 +1714,20 @@ static int wsa884x_codec_probe(struct snd_soc_component *component)
 	wsa884x->global_pa_cnt = 0;
 
 	memset(w_name, 0, sizeof(w_name));
-	strlcpy(w_name, wsa884x->dai_driver->playback.stream_name,
+	strscpy(w_name, wsa884x->dai_driver->playback.stream_name,
 				sizeof(w_name));
 	snd_soc_dapm_ignore_suspend(dapm, w_name);
 
 	memset(w_name, 0, sizeof(w_name));
-	strlcpy(w_name, "IN", sizeof(w_name));
+	strscpy(w_name, "IN", sizeof(w_name));
 	snd_soc_dapm_ignore_suspend(dapm, w_name);
 
 	memset(w_name, 0, sizeof(w_name));
-	strlcpy(w_name, "SWR DAC_Port", sizeof(w_name));
+	strscpy(w_name, "SWR DAC_Port", sizeof(w_name));
 	snd_soc_dapm_ignore_suspend(dapm, w_name);
 
 	memset(w_name, 0, sizeof(w_name));
-	strlcpy(w_name, "SPKR", sizeof(w_name));
+	strscpy(w_name, "SPKR", sizeof(w_name));
 	snd_soc_dapm_ignore_suspend(dapm, w_name);
 
 	snd_soc_dapm_sync(dapm);
@@ -1981,6 +1990,82 @@ static struct snd_soc_dai_driver wsa_dai[] = {
 	},
 };
 
+static int regdump_read(struct regmap *map, int baseReg, int endReg,
+		char __user *user_buf, size_t count, loff_t *ppos)
+{
+	int i = 0, ret = 0;
+	size_t pos = 0;
+	char *buf;
+	unsigned int reg_val = 0, reg_len = 0;
+	unsigned int reg_val_len = 0, regdump_wr_len = 0;
+
+	i  = ((int) *ppos + baseReg);
+
+	buf = kzalloc(count, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	reg_len = scnprintf(buf, count, "%x", endReg);
+	reg_val_len = 2 * DIV_ROUND_UP(REGDUMP_PRINT_LEN, 8);
+	regdump_wr_len = reg_len + reg_val_len + 3;
+
+	/* Disable reading/writing from regmap-cache */
+	regcache_cache_bypass(map, true);
+	for (; i >= 0 && i <= endReg; i += 1) {
+
+		scnprintf(buf+pos, count-pos, "%.*x: ", reg_len, i);
+		pos += reg_len + 2;
+		ret = regmap_read(map, i, &reg_val);
+		if (ret == 0)
+			scnprintf(buf+pos, count-pos, "%.*x", reg_val_len, reg_val);
+		else
+			memset(buf+pos, 'X', reg_val_len);
+
+		pos +=  reg_val_len;
+		buf[pos++] = '\n';
+		*ppos += 1;
+
+		/*
+		 * Check not to overwrite the buffer, by ensuring we have
+		 * space for writing next register data
+		 *
+		 * this is scalable if we use proc or any other fs interface
+		 * as count would take the buf_size passed from userspace
+		 */
+		if ((pos + regdump_wr_len) >= count)
+			break;
+	}
+	/* Enable reading/writing from regmap-cache */
+	regcache_cache_bypass(map, false);
+
+	ret = pos;
+	if (copy_to_user(user_buf, buf, pos))
+		ret = -EFAULT;
+
+	kfree(buf);
+	return ret;
+}
+
+static ssize_t wsa884x_proc_read(struct file *filep, char __user *buf, size_t size, loff_t *ppos)
+{
+	ssize_t ret = 0;
+	struct wsa884x_priv *wsa884x = NULL;
+
+	if (!size || !filep || !ppos || !buf || *ppos < 0)
+		return -ENOMEM;
+
+	wsa884x = pde_data(file_inode(filep));
+	if (!wsa884x)
+		return -ENOMEM;
+
+	ret = regdump_read(wsa884x->regmap,  WSA884X_BASE, WSA884X_MAX_REGISTER, buf, size, ppos);
+	return ret;
+}
+
+static const struct proc_ops wsa884x_proc_ops = {
+	.proc_read = wsa884x_proc_read,
+};
+
 static int wsa884x_swr_probe(struct swr_device *pdev)
 {
 	int ret = 0;
@@ -1996,6 +2081,8 @@ static int wsa884x_swr_probe(struct swr_device *pdev)
 	u8 wo0_val;
 	int sys_gain_size, sys_gain_length;
 	int wsa_dev_index;
+	char *proc_entry_name;
+	struct proc_dir_entry *wsa884x_proc_regdump_file = NULL;
 
 
 	wsa884x = devm_kzalloc(&pdev->dev, sizeof(struct wsa884x_priv),
@@ -2036,7 +2123,7 @@ static int wsa884x_swr_probe(struct swr_device *pdev)
 	ret = swr_get_logical_dev_num(pdev, pdev->addr, &devnum);
 	if (ret) {
 		dev_dbg(&pdev->dev,
-			"%s get devnum %d for dev addr %lx failed\n",
+			"%s get devnum %d for dev addr %llx failed\n",
 			__func__, devnum, pdev->addr);
 		ret = -EPROBE_DEFER;
 		goto err_supply;
@@ -2053,6 +2140,22 @@ static int wsa884x_swr_probe(struct swr_device *pdev)
 	}
 
 	devm_regmap_qti_debugfs_register(&pdev->dev, wsa884x->regmap);
+
+	proc_entry_name = devm_kasprintf(&pdev->dev, GFP_KERNEL, "wsa884x_reginfo_%d", devnum);
+	if (proc_entry_name) {
+		wsa884x->wsa884x_proc_entry = proc_mkdir(proc_entry_name, NULL);
+		if (wsa884x->wsa884x_proc_entry) {
+			wsa884x_proc_regdump_file =
+			proc_create_data("wsa884x_regdump", 0444,
+			wsa884x->wsa884x_proc_entry, &wsa884x_proc_ops, wsa884x);
+			if (!wsa884x_proc_regdump_file) {
+				dev_err(&pdev->dev, "%s: error creating proc read interface\n",
+						__func__);
+				proc_remove(wsa884x->wsa884x_proc_entry);
+				wsa884x->wsa884x_proc_entry = NULL;
+			}
+		}
+	}
 
 	wsa884x_sub_regmap_irq_chip->irq_drv_data = wsa884x;
 	wsa884x->irq_info.wcd_regmap_irq_chip = wsa884x_sub_regmap_irq_chip;
@@ -2387,6 +2490,9 @@ static int wsa884x_swr_remove(struct swr_device *pdev)
 		dev_err(&pdev->dev, "%s: wsa884x is NULL\n", __func__);
 		return -EINVAL;
 	}
+
+	if (wsa884x->wsa884x_proc_entry)
+		proc_remove(wsa884x->wsa884x_proc_entry);
 
 	if (wsa884x->register_notifier)
 		wsa884x->register_notifier(wsa884x->handle,

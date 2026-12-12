@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include <linux/module.h>
 #include <linux/init.h>
@@ -23,6 +23,7 @@
 #include <linux/sysfs.h>
 #include <linux/kobject.h>
 #include "wcd939x-registers.h"
+#include <linux/version.h>
 #include "internal.h"
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 #include <linux/soc/qcom/wcd939x-i2c.h>
@@ -93,6 +94,7 @@
 #define ZDET_ACC_LMT_MOHMS 100000
 #define R_CONN_PAR_LOAD_POS_MOHMS 7895
 #define LINEARIZER_DEFAULT_TAP 0xE8
+#define LINEARIZER_GND_DEFAULT_TAP 0x00
 #define GND_EXT_FET_MAX_MOHMS 2000
 
 struct zdet_dnl_entry {
@@ -532,7 +534,11 @@ ramp_down:
 			break;
 		wcd939x_mbhc->rdown_prev_iter = val;
 	}
+#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 	del_timer(&wcd939x_mbhc->rdown_timer);
+#else
+	timer_delete(&wcd939x_mbhc->rdown_timer);
+#endif
 }
 
 static void wcd939x_mbhc_zdet_ramp(struct snd_soc_component *component,
@@ -752,7 +758,7 @@ static void update_xtalk_scale_and_alpha(struct wcd939x_priv *wcd939x)
 		__func__, "R1_L", pdata->usbcss_hs.aud.l.r1, "R1_R", pdata->usbcss_hs.aud.r.r1,
 		"R7", r7, "r_gnd_int_fet_mohms", r_gnd_int_fet_mohms, "r_common_gnd_mohms",
 		pdata->usbcss_hs.gnd.r_common_gnd_mohms);
-	dev_dbg(wcd939x->dev, "%s: %s = %d, %s = %d %s %d\n", __func__,
+	dev_dbg(wcd939x->dev, "%s: %s = %u, %s = %u %s %lu\n", __func__,
 		"Xtalk gain (L->R)", xtalk_gain_l, "xtalk gain (R->L)", xtalk_gain_r,
 		". To convert xtalk gain to floating point, divide by", FLOAT_TO_FIXED_XTALK);
 }
@@ -792,17 +798,14 @@ static void update_ext_fet_res(struct wcd939x_pdata *pdata, u32 r_aud_ext_fet_mo
 
 static void get_linearizer_taps(struct wcd939x_pdata *pdata, u32 *aud_tap)
 {
-	u32 r_gnd_int_fet_mohms = 0, r_gnd_par_tot_mohms = 0;
+#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
+	u32 r_gnd_res_tot_mohms = 0, r_gnd_int_fet_mohms = 0, r_gnd_par_tot_mohms = 0;
 	u32 v_aud1 = 0, v_aud2 = 0, aud_denom = 0;
 	u32 r_load_eff_mohms = 0, r3 = 0, r_aud_ext_fet_mohms = 0, r_aud_int_fet_mohms = 0;
-#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
-	u32 r_gnd_res_tot_mohms = 0;
-#endif
 
 	if (!pdata)
 		goto err_data;
 
-#if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 	/* Orientation-dependent ground impedance parameters */
 	if (wcd_usbss_get_sbu_switch_orientation() == GND_SBU2_ORIENTATION_A) {
 		r_gnd_res_tot_mohms = pdata->usbcss_hs.gnd.sbu2.r_gnd_res_tot_mohms;
@@ -813,7 +816,6 @@ static void get_linearizer_taps(struct wcd939x_pdata *pdata, u32 *aud_tap)
 	} else {
 		goto err_data;
 	}
-#endif
 
 	r_load_eff_mohms = (pdata->usbcss_hs.aud.l.r_load_eff_mohms +
 			    pdata->usbcss_hs.aud.r.r_load_eff_mohms) / 2;
@@ -845,6 +847,7 @@ static void get_linearizer_taps(struct wcd939x_pdata *pdata, u32 *aud_tap)
 
 err_data:
 	*aud_tap = LINEARIZER_DEFAULT_TAP;
+#endif
 }
 
 static void interpolate_zdet_val(uint32_t *z, s64 z_meas_bias_removed, s64 z_val_slope_corrected,
@@ -852,8 +855,10 @@ static void interpolate_zdet_val(uint32_t *z, s64 z_meas_bias_removed, s64 z_val
 {
 	s64 lb_to_z = 0, lb_to_ub = 0, z_to_ub = 0, lb_corr = 0, ub_corr = 0, z_interp = 0;
 
-	if (lb < 0)
+	if (lb < 0) {
+		pr_err("%s: Invalid lb value: %d\n", __func__, lb);
 		return;
+	}
 
 	/* If lb is the table upper bound, no interpolation needed, just use the lb corr factor */
 	if ((lb + 1) >= ARRAY_SIZE(zdet_dnl_table)) {
@@ -996,11 +1001,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 	bool update_xtalk = false, update_linearizer = false;
 
 	usbc_attr = container_of(attr, struct usbcss_hs_attr, attr);
-	if (!usbc_attr)
-		return -EINVAL;
-
 	wcd939x = usbc_attr->priv;
-
 	if (!wcd939x)
 		return -EINVAL;
 
@@ -1016,7 +1017,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 
 	if (strcmp(attr->attr.name, "rdson_3p6v") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1026,7 +1027,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_linearizer = usbcss_hs->xtalk.xtalk_config == XTALK_ANALOG;
 	} else if (strcmp(attr->attr.name, "rdson_6v") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1034,7 +1035,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_linearizer = usbcss_hs->xtalk.xtalk_config == XTALK_ANALOG;
 	} else if (strcmp(attr->attr.name, "r1_l") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1042,7 +1043,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_xtalk = true;
 	} else if (strcmp(attr->attr.name, "r1_r") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1050,7 +1051,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_xtalk = true;
 	} else if (strcmp(attr->attr.name, "r3_l") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1058,7 +1059,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_linearizer = true;
 	} else if (strcmp(attr->attr.name, "r3_r") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1066,7 +1067,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_linearizer = true;
 	} else if (strcmp(attr->attr.name, "r4_sbu1") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1075,16 +1076,17 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_linearizer = true;
 	} else if (strcmp(attr->attr.name, "r4_sbu2") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
+
 		usbcss_hs->gnd.sbu2.r4 = val;
 		update_xtalk = true;
 		update_linearizer = true;
 	} else if (strcmp(attr->attr.name, "r5_sbu1") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1104,7 +1106,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		}
 	} else if (strcmp(attr->attr.name, "r5_sbu2") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1124,7 +1126,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		}
 	} else if (strcmp(attr->attr.name, "r6_sbu1") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1144,7 +1146,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		}
 	} else if (strcmp(attr->attr.name, "r6_sbu2") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1164,7 +1166,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		}
 	} else if (strcmp(attr->attr.name, "r7_sbu1") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1184,7 +1186,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		}
 	} else if (strcmp(attr->attr.name, "r7_sbu2") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
@@ -1204,7 +1206,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		}
 	} else if (strcmp(attr->attr.name, "r_common_gnd_offset") == 0) {
 		if (val < -MAX_USBCSS_HS_IMPEDANCE_MOHMS || val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of bounds. Min: %d, Max: %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of bounds. Min: %d, Max: %d\n",
 			__func__, val, -MAX_USBCSS_HS_IMPEDANCE_MOHMS,
 			MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
@@ -1213,28 +1215,28 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 		update_xtalk = true;
 	} else if (strcmp(attr->attr.name, "rcom_margin") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
 		usbcss_hs->gnd.r_common_gnd_margin = val;
 	} else if (strcmp(attr->attr.name, "se_slope_factor_times_1000") == 0) {
 		if (val > MAX_USBCSS_HS_IMPEDANCE_MOHMS) {
-			dev_err(wcd939x->dev, "%s: Value %d out of HS impedance range %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of HS impedance range %d\n",
 			__func__, val, MAX_USBCSS_HS_IMPEDANCE_MOHMS);
 			return count;
 		}
 		usbcss_hs->se_slope_factor_times_1000 = val;
 	} else if (strcmp(attr->attr.name, "diff_slope_factor_times_1000") == 0) {
 		if (val > MAX_DIFF_SLOPE_FACTOR || val < MIN_DIFF_SLOPE_FACTOR) {
-			dev_err(wcd939x->dev, "%s: Value %d out of range of %d to %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of range of %d to %d\n",
 			__func__, val, MIN_DIFF_SLOPE_FACTOR, MAX_DIFF_SLOPE_FACTOR);
 			return count;
 		}
 		usbcss_hs->diff_slope_factor_times_1000 = val;
 	} else if (strcmp(attr->attr.name, "lin_k_aud") == 0) {
 		if (val < MIN_K_TIMES_100 || val > MAX_K_TIMES_100) {
-			dev_err(wcd939x->dev, "%s: Value %d out of bounds. Min: %d, Max: %d\n",
+			dev_err(wcd939x->dev, "%s: Value %ld out of bounds. Min: %d, Max: %d\n",
 			__func__, val, MIN_K_TIMES_100, MAX_K_TIMES_100);
 			return count;
 		}
@@ -1329,7 +1331,7 @@ static ssize_t usbcss_sysfs_store(struct kobject *kobj, struct kobj_attribute *a
 	if (update_linearizer) {
 		get_linearizer_taps(pdata, &aud_tap);
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
-		wcd_usbss_set_linearizer_sw_tap(aud_tap, LINEARIZER_DEFAULT_TAP);
+		wcd_usbss_set_linearizer_sw_tap(aud_tap, LINEARIZER_GND_DEFAULT_TAP);
 #endif
 		dev_err(wcd939x->dev, "%s: Updated linearizer thru sysfs\n",
 			__func__);
@@ -1470,6 +1472,7 @@ static void wcd939x_wcd_mbhc_calc_impedance(struct wcd_mbhc *mbhc, uint32_t *zl,
 				      {WCD_USBSS_MG1_BIAS, 0x0E}, {WCD_USBSS_MG2_BIAS, 0x0E}};
 	uint32_t diff_regs[2][2] = {{WCD_USBSS_EXT_LIN_EN, 0x00}, {WCD_USBSS_EXT_SW_CTRL_1, 0x00}};
 #endif
+
 	WCD_MBHC_RSC_ASSERT_LOCKED(mbhc);
 
 	/* Turn on RX supplies */
@@ -1606,7 +1609,7 @@ static void wcd939x_wcd_mbhc_calc_impedance(struct wcd_mbhc *mbhc, uint32_t *zl,
 			*zdiff = z1Diff;
 			wcd939x_wcd_mbhc_qfuse_cal(component, zdiff, 0);
 			dev_dbg(component->dev,
-				"%s: Calibrated differential measurement %d is %d(mohms)\n",
+				"%s: Calibrated differential measurement %zu is %d(mohms)\n",
 				__func__, i + 1, *zdiff);
 			apply_zdet_correction(zdiff, ZDET_DIFF,
 					      pdata->usbcss_hs.se_slope_factor_times_1000,
@@ -1615,7 +1618,7 @@ static void wcd939x_wcd_mbhc_calc_impedance(struct wcd_mbhc *mbhc, uint32_t *zl,
 			zdiff_counter++;
 		}
 		dev_dbg(component->dev,
-			"%s: Calibrated and adjusted differential measurement %d is %d(mohms)\n",
+			"%s: Calibrated and adjusted differential measurement %zu is %d(mohms)\n",
 			__func__, i + 1, *zdiff);
 	}
 	/* Take average of measurements */
@@ -1686,7 +1689,7 @@ static void wcd939x_wcd_mbhc_calc_impedance(struct wcd_mbhc *mbhc, uint32_t *zl,
 		r_gnd_res_tot_mohms);
 	/* Print r_common_gnd buffer */
 	for (i = 0; i < R_COMMON_GND_BUFFER_SIZE; i++) {
-		dev_dbg(component->dev, "%s: Element %d in r_common_gnd_buffer is : %d mohms\n",
+		dev_dbg(component->dev, "%s: Element %zu in r_common_gnd_buffer is : %d mohms\n",
 			__func__, i + 1, pdata->usbcss_hs.gnd.r_cm_gnd_buffer.data[i]);
 	}
 	/* Apply r_common_gnd offset */
@@ -1837,8 +1840,10 @@ mono_stereo_detection:
 		mbhc->hph_type = WCD_MBHC_HPH_MONO;
 	}
 	goto zdet_complete;
+
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
 default_vals:
+#endif
 	pdata->usbcss_hs.xtalk.scale_l = MAX_XTALK_SCALE;
 	pdata->usbcss_hs.xtalk.scale_r = MAX_XTALK_SCALE;
 	pdata->usbcss_hs.xtalk.alpha_l = MIN_XTALK_ALPHA;
@@ -1850,11 +1855,11 @@ default_vals:
 	dev_dbg(component->dev,
 		"%s: Right-channel: Xtalk scale is 0x%x and alpha is 0x%x\n", __func__,
 		pdata->usbcss_hs.xtalk.scale_r, pdata->usbcss_hs.xtalk.alpha_r);
-#endif
+
 zdet_complete:
 	/* Configure linearizer */
 #if IS_ENABLED(CONFIG_QCOM_WCD_USBSS_I2C)
-	wcd_usbss_set_linearizer_sw_tap(aud_tap, LINEARIZER_DEFAULT_TAP);
+	wcd_usbss_set_linearizer_sw_tap(aud_tap, LINEARIZER_GND_DEFAULT_TAP);
 #endif
 	/* Print linearizer values */
 	dev_dbg(component->dev, "%s: Linearizer aud_tap is 0x%x\n",
@@ -2057,6 +2062,25 @@ static void wcd939x_mbhc_zdet_leakage_resistance(struct wcd_mbhc *mbhc,
 				0x80, 0x00); /* enable 1M pull-up */
 }
 
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround for mic mute or headset not detect issue after ESD. case07374404 */
+static void wcd939x_mbhc_check_corrupted(struct wcd_mbhc *mbhc)
+{
+	unsigned int reg = 0;
+
+	/* check WCD939X_BIAS to estimate if codec damage, ex: esd test */
+	reg = snd_soc_component_read(mbhc->component, WCD939X_BIAS);
+	if (reg != 0x80) {
+		snd_soc_component_update_bits(mbhc->component, WCD939X_BIAS, 0xFF, 0x80);
+		pr_err_ratelimited("%s: codec corrupted, reg: 0x%x \n", __func__, reg);
+		pr_info("%s: ssr_enable %d", __func__, mbhc->ssr_enable);
+		if (mbhc->ssr_enable) {
+			schedule_delayed_work(&mbhc->adsp_ssr_work, msecs_to_jiffies(10));
+		}
+	}
+}
+#endif /* OPLUS_ARCH_EXTENDS */
+
 static const struct wcd_mbhc_cb mbhc_cb = {
 	.request_irq = wcd939x_mbhc_request_irq,
 	.irq_control = wcd939x_mbhc_irq_control,
@@ -2084,6 +2108,10 @@ static const struct wcd_mbhc_cb mbhc_cb = {
 	.bcs_enable = wcd939x_mbhc_bcs_enable,
 	.surge_reset_routine = wcd939x_surge_reset_routine,
 	.zdet_leakage_resistance = wcd939x_mbhc_zdet_leakage_resistance,
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround for mic mute or headset not detect issue after ESD. case07374404 */
+	.check_corrupted = wcd939x_mbhc_check_corrupted,
+#endif /* OPLUS_ARCH_EXTENDS */
 };
 
 static int wcd939x_get_hph_type(struct snd_kcontrol *kcontrol,
@@ -2112,7 +2140,7 @@ static int wcd939x_hph_impedance_get(struct snd_kcontrol *kcontrol,
 {
 	uint32_t zl, zr;
 	bool hphr;
-	struct soc_multi_mixer_control *mc;
+	struct soc_mixer_control *mc;
 	struct snd_soc_component *component =
 					snd_soc_kcontrol_component(kcontrol);
 	struct wcd939x_mbhc *wcd939x_mbhc = wcd939x_soc_get_mbhc(component);
@@ -2122,7 +2150,7 @@ static int wcd939x_hph_impedance_get(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	mc = (struct soc_multi_mixer_control *)(kcontrol->private_value);
+	mc = (struct soc_mixer_control *)(kcontrol->private_value);
 	hphr = mc->shift;
 	wcd_mbhc_get_impedance(&wcd939x_mbhc->wcd_mbhc, &zl, &zr);
 	dev_dbg(component->dev, "%s: zl=%u(ohms), zr=%u(ohms)\n", __func__, zl, zr);
@@ -2130,6 +2158,60 @@ static int wcd939x_hph_impedance_get(struct snd_kcontrol *kcontrol,
 
 	return 0;
 }
+
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+/* add for test audio-kernel err feedback and headphone detect err feedback*/
+static int wcd939x_set_feedback_control(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+					snd_soc_kcontrol_component(kcontrol);
+	struct wcd939x_mbhc *wcd939x_mbhc = wcd939x_soc_get_mbhc(component);
+	struct wcd_mbhc *mbhc;
+
+	if (!wcd939x_mbhc) {
+		dev_err_ratelimited(component->dev, "%s: mbhc not initialized!\n", __func__);
+		return -EINVAL;
+	}
+
+	mbhc = &wcd939x_mbhc->wcd_mbhc;
+
+	mbhc->fb_ctl = ucontrol->value.integer.value[0];
+	pr_info("%s: set %u", __func__, mbhc->fb_ctl);
+
+	if (mbhc->fb_ctl & TEST_KERNEL_FEEDBACK_10047) {
+		pr_err("%s: just for test 10047, igonre", __func__);
+	}
+
+	return 0;
+}
+
+static int wcd939x_get_feedback_control(struct snd_kcontrol *kcontrol,
+						struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component =
+					snd_soc_kcontrol_component(kcontrol);
+	struct wcd939x_mbhc *wcd939x_mbhc = wcd939x_soc_get_mbhc(component);
+	struct wcd_mbhc *mbhc;
+
+	if (!wcd939x_mbhc) {
+		dev_err_ratelimited(component->dev, "%s: mbhc not initialized!\n", __func__);
+		return -EINVAL;
+	}
+
+	mbhc = &wcd939x_mbhc->wcd_mbhc;
+
+	ucontrol->value.integer.value[0] = mbhc->fb_ctl;
+	pr_info("%s: get %u", __func__, mbhc->fb_ctl);
+
+	return 0;
+}
+
+static const struct snd_kcontrol_new feedback_controls[] = {
+	SOC_SINGLE_EXT("FEEDBACK_CONTROL", SND_SOC_NOPM, 0, 0xff, 0,
+			wcd939x_get_feedback_control, wcd939x_set_feedback_control),
+};
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 static const struct snd_kcontrol_new hph_type_detect_controls[] = {
 	SOC_SINGLE_EXT("HPH Type", 0, 0, UINT_MAX, 0,
@@ -2280,18 +2362,18 @@ int wcd939x_mbhc_post_ssr_init(struct wcd939x_mbhc *mbhc,
 	/* Reset detection type to insertion after SSR recovery */
 	snd_soc_component_update_bits(component, WCD939X_MBHC_MECH,
 				0x20, 0x20);
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Modify for headphone volume match to impedance */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Modify for headphone volume match to impedance */
 	if (wcd_mbhc->enable_hp_impedance_detect)
 		ret = wcd_mbhc_init(wcd_mbhc, component, &mbhc_cb, &intr_ids,
 					wcd_mbhc_registers, true);
 	else
 		ret = wcd_mbhc_init(wcd_mbhc, component, &mbhc_cb, &intr_ids,
 					wcd_mbhc_registers, false);
-	#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 	ret = wcd_mbhc_init(wcd_mbhc, component, &mbhc_cb, &intr_ids,
 			    wcd_mbhc_registers, WCD939X_ZDET_SUPPORTED);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	if (ret) {
 		dev_err(component->dev, "%s: mbhc initialization failed\n",
 			__func__);
@@ -2320,12 +2402,12 @@ int wcd939x_mbhc_init(struct wcd939x_mbhc **mbhc,
 	int ret = 0;
 	struct wcd939x_pdata *pdata;
 	struct wcd939x_priv *wcd939x;
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headphone volume match to impedance */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headphone volume match to impedance */
 	u32 enable_hp_impedance_detect = 0;
 	int rc = 0;
 	const char *mbhc_enable_hp_impedance_detect = "oplus,mbhc_enable_hp_impedance_detect";
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	if (!component) {
 		pr_err("%s: component is NULL\n", __func__);
@@ -2356,19 +2438,19 @@ int wcd939x_mbhc_init(struct wcd939x_mbhc **mbhc,
 
 	pdata = dev_get_platdata(component->dev);
 	if (!pdata) {
-		#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 		dev_err_fb_fatal_delay(component->dev, "%s: pdata pointer is NULL\n", __func__);
-		#else /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+#else /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 		dev_err(component->dev, "%s: pdata pointer is NULL\n",
 			__func__);
-		#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 		ret = -EINVAL;
 		goto err;
 	}
 	wcd_mbhc->micb_mv = pdata->micbias.micb2_mv;
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headphone volume match to impedance */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headphone volume match to impedance */
 	wcd_mbhc->enable_hp_impedance_detect = false;
 	if (of_find_property(component->dev->of_node, mbhc_enable_hp_impedance_detect, NULL)) {
 		rc = of_property_read_u32(component->dev->of_node, mbhc_enable_hp_impedance_detect, &enable_hp_impedance_detect);
@@ -2386,10 +2468,10 @@ int wcd939x_mbhc_init(struct wcd939x_mbhc **mbhc,
 		dev_info(component->dev, "%s: %s DT property not found\n", __func__, mbhc_enable_hp_impedance_detect);
 	}
 	dev_info(component->dev, "%s:enable_hp_impedance_detect(%d)\n", __func__, wcd_mbhc->enable_hp_impedance_detect);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Modify for headphone volume match to impedance */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Modify for headphone volume match to impedance */
 	if (wcd_mbhc->enable_hp_impedance_detect)
 		ret = wcd_mbhc_init(wcd_mbhc, component, &mbhc_cb,
 					&intr_ids, wcd_mbhc_registers,
@@ -2398,18 +2480,18 @@ int wcd939x_mbhc_init(struct wcd939x_mbhc **mbhc,
 		ret = wcd_mbhc_init(wcd_mbhc, component, &mbhc_cb,
 					&intr_ids, wcd_mbhc_registers,
 					false);
-	#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 	ret = wcd_mbhc_init(wcd_mbhc, component, &mbhc_cb,
 				&intr_ids, wcd_mbhc_registers,
 				WCD939X_ZDET_SUPPORTED);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	if (ret) {
-		#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 		dev_err_fb_fatal_delay(component->dev, "%s: mbhc initialization failed\n", __func__);
-		#else /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+#else /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 		dev_err(component->dev, "%s: mbhc initialization failed\n",
 			__func__);
-		#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 		goto err;
 	}
 
@@ -2418,6 +2500,12 @@ int wcd939x_mbhc_init(struct wcd939x_mbhc **mbhc,
 				   ARRAY_SIZE(impedance_detect_controls));
 	snd_soc_add_component_controls(component, hph_type_detect_controls,
 				   ARRAY_SIZE(hph_type_detect_controls));
+
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+/* add for test audio-kernel err feedback and headphone detect err feedback*/
+	snd_soc_add_component_controls(component, feedback_controls,
+				   ARRAY_SIZE(feedback_controls));
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 	wcd939x = dev_get_drvdata(component->dev);
 	if (!wcd939x) {
@@ -2430,7 +2518,11 @@ int wcd939x_mbhc_init(struct wcd939x_mbhc **mbhc,
 	return 0;
 err:
 	if (wcd939x_mbhc)
+#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 		del_timer(&wcd939x_mbhc->rdown_timer);
+#else
+		timer_delete(&wcd939x_mbhc->rdown_timer);
+#endif
 	devm_kfree(component->dev, wcd939x_mbhc);
 	return ret;
 }
@@ -2458,7 +2550,11 @@ void wcd939x_mbhc_deinit(struct snd_soc_component *component)
 
 	wcd939x_mbhc = wcd939x->mbhc;
 	if (wcd939x_mbhc) {
+#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 		del_timer(&wcd939x_mbhc->rdown_timer);
+#else
+		timer_delete(&wcd939x_mbhc->rdown_timer);
+#endif
 		wcd_mbhc_deinit(&wcd939x_mbhc->wcd_mbhc);
 		devm_kfree(component->dev, wcd939x_mbhc);
 	}

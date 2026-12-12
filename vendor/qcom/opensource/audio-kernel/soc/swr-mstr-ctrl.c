@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/irq.h>
@@ -27,6 +27,9 @@
 #include "swr-slave-registers.h"
 #include <dsp/digital-cdc-rsc-mgr.h>
 #include "swr-mstr-ctrl.h"
+#include <linux/proc_fs.h>
+#include <linux/version.h>
+
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 #include "feedback/oplus_audio_kernel_fb.h"
 #endif
@@ -160,13 +163,14 @@ static void swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr)
 
 #ifdef OPLUS_ARCH_EXTENDS
 extern bool oplus_daemon_adsp_ssr(void);
-#define SWRM_FIFO_FAILED_LIMIT_MS 300000
+#define SWRM_FIFO_FAILED_LIMIT_MS 60000
 #define SWR_ADSP_RETRY_COUNT 50
 static ktime_t ssr_time = 0;
 static int adsp_ssr_count = SWR_ADSP_RETRY_COUNT;
 
 static void oplus_daemon_adsp_ssr_work_fn(struct work_struct *work)
 {
+	pr_info("%s: ssr work\n", __func__);
 	oplus_daemon_adsp_ssr();
 }
 #endif /* OPLUS_ARCH_EXTENDS */
@@ -875,44 +879,13 @@ static int swrm_pcm_port_config(struct swr_mstr_ctrl *swrm, u8 port_num,
 		return -EINVAL;
 	}
 
-	switch (stream_type) {
-	case SWR_PCM:
-	case SWR_PDM_32:
-		if (swrm->version != SWRM_VERSION_1_7) {
-			if (dir)
-				reg_addr = SWRM_DIN_DP_PCM_PORT_CTRL(port_num);
-			else
-				reg_addr = SWRM_DOUT_DP_PCM_PORT_CTRL(port_num);
-			reg_val = enable ? 0x3 : 0x0;
-			swr_master_write(swrm, reg_addr, reg_val);
-		} else if (stream_type == SWR_PCM) {
-			if (dir)
-				reg_addr = SWRM_DIN_DP_PCM_PORT_CTRL(port_num);
-			else
-				reg_addr = SWRM_DOUT_DP_PCM_PORT_CTRL(port_num);
-			swr_master_write(swrm, reg_addr, enable);
-		}
-		break;
-	case SWR_PDM:
-	default:
+	if (stream_type == SWR_PDM)
 		return 0;
-	}
-	if (swrm->version == SWRM_VERSION_1_7) {
-		reg_val = SWRM_COMP_FEATURE_CFG_DEFAULT_VAL_V1P7;
 
-		if (enable) {
-			if (swrm->pcm_enable_count == 0) {
-				reg_val |= SWRM_COMP_FEATURE_CFG_PCM_EN_MASK;
-				swr_master_write(swrm, SWRM_COMP_FEATURE_CFG, reg_val);
-			}
-			swrm->pcm_enable_count++;
-		} else {
-			if (swrm->pcm_enable_count > 0)
-				swrm->pcm_enable_count--;
-			if (swrm->pcm_enable_count == 0)
-				swr_master_write(swrm, SWRM_COMP_FEATURE_CFG, reg_val);
-		}
-	}
+	reg_addr = ((dir) ? SWRM_DIN_DP_PCM_PORT_CTRL(port_num) : \
+			SWRM_DOUT_DP_PCM_PORT_CTRL(port_num));
+	reg_val = enable ? 0x3 : 0x0;
+	swr_master_write(swrm, reg_addr, reg_val);
 	dev_dbg(swrm->dev, "%s : pcm port %s, reg_val = %d, for addr %x\n",
 			__func__, enable ? "Enabled" : "disabled", reg_val, reg_addr);
 
@@ -1014,7 +987,7 @@ static void swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr)
 			}
 		}
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
-		if (fifo_outstanding_cmd == 0) {
+		if ((fifo_outstanding_cmd == 0) && strncmp(dev_name(swrm->dev), "bt_swr_mstr", sizeof("bt_swr_mstr"))) {
 			dev_err_ratelimited(swrm->dev,
 					"%s err read underflow\n", __func__);
 			ratelimited_fb("payload@@%s %s:err read underflow", dev_driver_string(swrm->dev), dev_name(swrm->dev));
@@ -1074,7 +1047,6 @@ static void swrm_wait_for_fifo_avail(struct swr_mstr_ctrl *swrm, int swrm_rd_wr)
 		schedule_delayed_work(&swrm->adsp_ssr_work, msecs_to_jiffies(200));
 	}
 #endif /* OPLUS_ARCH_EXTENDS */
-
 }
 
 static int swrm_cmd_fifo_rd_cmd(struct swr_mstr_ctrl *swrm, int *cmd_data,
@@ -1125,10 +1097,12 @@ retry_read:
 				__func__, reg_addr, cmd_id, swrm->rcmd_id,
 				dev_addr, *cmd_data);
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
-			ratelimited_fb("payload@@%s %s:read failed,reg=0x%x,cmd_id=0x%x,"
-				"rcmd_id=0x%x,dev_num=0x%x,cmd_data=0x%x",
-				dev_driver_string(swrm->dev), dev_name(swrm->dev),
-				reg_addr, cmd_id, swrm->rcmd_id, dev_addr, *cmd_data);
+			if (strncmp(dev_name(swrm->dev), "bt_swr_mstr", sizeof("bt_swr_mstr"))) {
+				ratelimited_fb("payload@@%s %s:read failed,reg=0x%x,cmd_id=0x%x,"
+					"rcmd_id=0x%x,dev_num=0x%x,cmd_data=0x%x",
+					dev_driver_string(swrm->dev), dev_name(swrm->dev),
+					reg_addr, cmd_id, swrm->rcmd_id, dev_addr, *cmd_data);
+			}
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 			dev_err_ratelimited(swrm->dev,
@@ -1326,7 +1300,6 @@ static u8 get_active_bank_num(struct swr_mstr_ctrl *swrm)
 {
 	return (swr_master_read(swrm, SWRM_MCP_STATUS) & 0x01) ? 1 : 0;
 }
-
 static void enable_bank_switch(struct swr_mstr_ctrl *swrm, u8 bank,
 				u8 row, u8 col)
 {
@@ -1629,32 +1602,48 @@ static void swrm_get_device_frame_shape(struct swr_mstr_ctrl *swrm,
 		port_req->offset2 = 0x00;
 		port_req->hstart = 0xFF;
 		port_req->hstop = 0xFF;
-		port_req->word_length = 0xFF;
+		if (port_req->word_length == 0)
+			port_req->word_length = 0xFF; /* default, 1-bit PDM */
+		else
+			mport->word_length = port_req->word_length;
 		port_req->blk_pack_mode = 0xFF;
 		port_req->blk_grp_count = 0xFF;
 		port_req->lane_ctrl = swrm->pp[uc][port_id_offset].lane_ctrl;
 	} else if (swrm->master_id == MASTER_ID_BT) {
 		port_req->sinterval =
 				((swrm->bus_clk * 2) / port_req->ch_rate) - 1;
-		if (mport->dir == 0)
-			port_req->offset1 = 0;
-		else
-			port_req->offset1 = 0x14;
+		port_req->offset1 = mport->offset1;
 		port_req->offset2 = 0x00;
 		port_req->hstart = 1;
 		port_req->hstop = 0xF;
-		port_req->word_length = 0xF;
+		if (port_req->word_length == 0) {
+			port_req->word_length = 0xF; /* PCM port, 16-bits */
+			mport->word_length = 0xF;
+		} else {
+			mport->word_length = port_req->word_length;
+		}
 		port_req->blk_pack_mode = 0xFF;
 		port_req->blk_grp_count = 0xFF;
 		port_req->lane_ctrl = 0;
 	} else {
 		/* copy master port config to slave */
-		port_req->sinterval = mport->sinterval;
+		if (swrm->master_id == MASTER_ID_RX || swrm->master_id == MASTER_ID_WSA2)
+			port_req->sinterval = mport->sinterval;
+		else {
+			port_req->sinterval =
+				((swrm->bus_clk * 2) / port_req->ch_rate) - 1;
+			/* update the Master port sinterval with port request rate */
+			mport->sinterval = port_req->sinterval;
+		}
 		port_req->offset1 = mport->offset1;
 		port_req->offset2 = mport->offset2;
 		port_req->hstart = mport->hstart;
 		port_req->hstop = mport->hstop;
-		port_req->word_length = mport->word_length;
+		if (port_req->word_length == 0 ) /* use from port-config.header */
+			port_req->word_length = mport->word_length;
+		else {
+			mport->word_length = port_req->word_length;
+		}
 		port_req->blk_pack_mode = mport->blk_pack_mode;
 		port_req->blk_grp_count = mport->blk_grp_count;
 		port_req->lane_ctrl = mport->lane_ctrl;
@@ -1674,7 +1663,7 @@ static void swrm_get_device_frame_shape(struct swr_mstr_ctrl *swrm,
 
 static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 {
-	u32 value = 0, slv_id = 0;
+	u32 value = 0, slv_port_id = 0;
 	struct swr_port_info *port_req;
 	int i, j;
 	u16 sinterval = 0xFFFF;
@@ -1688,6 +1677,10 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 	struct swr_mstr_ctrl *swrm = swr_get_ctrl_data(master);
 	u8 dev_offset[SWRM_NUM_AUTO_ENUM_SLAVES];
 
+	/* ch_mask and offset1 configuration for slave port */
+	u8 agg_slv_port_ch_mask[SWR_MAX_DEV_NUM][SWR_MAX_DEV_PORT_NUM];
+	u8 agg_slv_port_offset1[SWR_MAX_DEV_NUM][SWR_MAX_DEV_PORT_NUM];
+
 	if (!swrm) {
 		pr_err_ratelimited("%s: swrm is null\n", __func__);
 		return;
@@ -1695,6 +1688,9 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 
 	dev_dbg(swrm->dev, "%s: master num_port: %d\n", __func__,
 		master->num_port);
+
+	memset(agg_slv_port_ch_mask, 0, sizeof(agg_slv_port_ch_mask));
+	memset(agg_slv_port_offset1, 0, sizeof(agg_slv_port_offset1));
 
 	for (i = 0; i < SWR_MSTR_PORT_LEN; i++) {
 		mport = &(swrm->mport_cfg[i]);
@@ -1710,8 +1706,9 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 		list_for_each_entry(port_req, &mport->port_req_list, list) {
 			if (!port_req->dev_num)
 				continue;
+
 			j++;
-			slv_id = port_req->slave_port_id;
+			slv_port_id = port_req->slave_port_id;
 			/* Assumption: If different channels in the same port
 			 * on master is enabled for different slaves, then each
 			 * slave offset should be configured differently.
@@ -1730,87 +1727,119 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 					__func__, i);
 				return;
 			}
-			reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-			val[len++] = SWR_REG_VAL_PACK(port_req->req_ch,
-					port_req->dev_num, get_cmd_id(swrm),
-					SWRS_DP_CHANNEL_ENABLE_BANK(slv_id,
-								bank));
 
-			reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-			val[len++] = SWR_REG_VAL_PACK(
-					port_req->sinterval & 0xFF,
-					port_req->dev_num, get_cmd_id(swrm),
-					SWRS_DP_SAMPLE_CONTROL_1_BANK(slv_id,
-								bank));
+			agg_slv_port_ch_mask[port_req->dev_num][slv_port_id] |=
+							port_req->req_ch;
 
-			/* Only wite MSB if SI > 0xFF */
-			reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-			val[len++] = SWR_REG_VAL_PACK(
-					(port_req->sinterval >> 8) & 0xFF,
-					port_req->dev_num, get_cmd_id(swrm),
-					SWRS_DP_SAMPLE_CONTROL_2_BANK(slv_id,
-								bank));
-
-			if (port_req->offset1 != SWR_INVALID_PARAM) {
+			if (len < SWRM_MAX_PORT_REG) {
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-				val[len++] = SWR_REG_VAL_PACK(port_req->offset1,
+				val[len++] = SWR_REG_VAL_PACK(agg_slv_port_ch_mask[port_req->dev_num][slv_port_id],
 						port_req->dev_num, get_cmd_id(swrm),
-						SWRS_DP_OFFSET_CONTROL_1_BANK(slv_id,
+						SWRS_DP_CHANNEL_ENABLE_BANK(slv_port_id,
 									bank));
 			}
 
-			if (port_req->offset2 != SWR_INVALID_PARAM) {
+			if (len < SWRM_MAX_PORT_REG) {
+				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+				val[len++] = SWR_REG_VAL_PACK(
+						port_req->sinterval & 0xFF,
+						port_req->dev_num, get_cmd_id(swrm),
+						SWRS_DP_SAMPLE_CONTROL_1_BANK(slv_port_id,
+									bank));
+			}
+
+			if (len < SWRM_MAX_PORT_REG) {
+				/* Only wite MSB if SI > 0xFF */
+				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+				val[len++] = SWR_REG_VAL_PACK(
+						(port_req->sinterval >> 8) & 0xFF,
+						port_req->dev_num, get_cmd_id(swrm),
+						SWRS_DP_SAMPLE_CONTROL_2_BANK(slv_port_id,
+									bank));
+			}
+
+			if (agg_slv_port_offset1[port_req->dev_num][slv_port_id] == 0)
+				agg_slv_port_offset1[port_req->dev_num][slv_port_id] =
+						port_req->offset1;
+			else {
+				agg_slv_port_offset1[port_req->dev_num][slv_port_id] =
+					min(agg_slv_port_offset1[port_req->dev_num][slv_port_id],
+							port_req->offset1);
+			}
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->offset1 != SWR_INVALID_PARAM) {
+				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+				val[len++] =
+				SWR_REG_VAL_PACK(agg_slv_port_offset1[port_req->dev_num][slv_port_id],
+						port_req->dev_num, get_cmd_id(swrm),
+						SWRS_DP_OFFSET_CONTROL_1_BANK(slv_port_id,
+									bank));
+			}
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->offset2 != SWR_INVALID_PARAM) {
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 				val[len++] = SWR_REG_VAL_PACK(port_req->offset2,
 						port_req->dev_num, get_cmd_id(swrm),
 						SWRS_DP_OFFSET_CONTROL_2_BANK(
-							slv_id, bank));
+							slv_port_id, bank));
 			}
-			if (port_req->hstart != SWR_INVALID_PARAM
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->hstart != SWR_INVALID_PARAM
 				&& port_req->hstop != SWR_INVALID_PARAM) {
 				hparams = (port_req->hstart << 4) |
 						port_req->hstop;
-
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 				val[len++] = SWR_REG_VAL_PACK(hparams,
 						port_req->dev_num, get_cmd_id(swrm),
-						SWRS_DP_HCONTROL_BANK(slv_id,
+						SWRS_DP_HCONTROL_BANK(slv_port_id,
 									bank));
 			}
-			if (port_req->word_length != SWR_INVALID_PARAM) {
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->word_length != SWR_INVALID_PARAM) {
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 				val[len++] =
 					SWR_REG_VAL_PACK(port_req->word_length,
 						port_req->dev_num, get_cmd_id(swrm),
-						SWRS_DP_BLOCK_CONTROL_1(slv_id));
+						SWRS_DP_BLOCK_CONTROL_1(slv_port_id));
 			}
-			if (port_req->blk_pack_mode != SWR_INVALID_PARAM) {
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->blk_pack_mode != SWR_INVALID_PARAM) {
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 				val[len++] =
 					SWR_REG_VAL_PACK(
 					port_req->blk_pack_mode,
 					port_req->dev_num, get_cmd_id(swrm),
-					SWRS_DP_BLOCK_CONTROL_3_BANK(slv_id,
+					SWRS_DP_BLOCK_CONTROL_3_BANK(slv_port_id,
 									bank));
 			}
-			if (port_req->blk_grp_count != SWR_INVALID_PARAM) {
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->blk_grp_count != SWR_INVALID_PARAM) {
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 				val[len++] =
 					 SWR_REG_VAL_PACK(
 						port_req->blk_grp_count,
 						port_req->dev_num, get_cmd_id(swrm),
 						SWRS_DP_BLOCK_CONTROL_2_BANK(
-								slv_id, bank));
+								slv_port_id, bank));
 			}
-			if (port_req->lane_ctrl != SWR_INVALID_PARAM) {
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->lane_ctrl != SWR_INVALID_PARAM) {
 				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 				val[len++] =
 					SWR_REG_VAL_PACK(port_req->lane_ctrl,
 						port_req->dev_num, get_cmd_id(swrm),
 						SWRS_DP_LANE_CONTROL_BANK(
-								slv_id, bank));
+								slv_port_id, bank));
 			}
-			if (port_req->req_ch_rate != port_req->ch_rate) {
+
+			if (len < SWRM_MAX_PORT_REG
+				&& port_req->req_ch_rate != port_req->ch_rate) {
 				dev_dbg(swrm->dev, "requested sample rate is fractional");
 				if (mport->dir == 0) {
 					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
@@ -1818,53 +1847,68 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 						SWR_REG_VAL_PACK(1,
 							port_req->dev_num, get_cmd_id(swrm),
 							SWRS_DP_PORT_CONTROL(
-								slv_id));
+								slv_port_id));
 				} else if (mport->dir == 1) {
 					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 					val[len++] =
 						SWR_REG_VAL_PACK(2,
 							port_req->dev_num, get_cmd_id(swrm),
 							SWRS_DP_PORT_CONTROL(
-								slv_id));
+								slv_port_id));
 				}
 
-				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-				val[len++] = SWR_REG_VAL_PACK(4,
-						port_req->dev_num, get_cmd_id(swrm),
-						SWRS_DPn_FEATURE_EN(port_req->slave_port_id));
-				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-				val[len++] = SWR_REG_VAL_PACK(1,
-							port_req->dev_num, get_cmd_id(swrm),
-							SWRS_DPn_FLOW_CTRL_N_REPEAT_PERIOD(
-								port_req->slave_port_id));
-				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-				val[len++] = SWR_REG_VAL_PACK(1,
-							port_req->dev_num, get_cmd_id(swrm),
-							SWRS_DPn_FLOW_CTRL_M_VALID_SAMPLE(
-								port_req->slave_port_id));
-			} else {
-				reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
-				val[len++] = SWR_REG_VAL_PACK(0, port_req->dev_num,
-						get_cmd_id(swrm), SWRS_DP_PORT_CONTROL(slv_id));
+				if (len < SWRM_MAX_PORT_REG) {
+					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+					val[len++] = SWR_REG_VAL_PACK(4,
+								port_req->dev_num, get_cmd_id(swrm),
+								SWRS_DPn_FEATURE_EN(
+									port_req->slave_port_id));
+				}
 
-				if (swrm->master_id == MASTER_ID_BT) {
+				if (len < SWRM_MAX_PORT_REG) {
+					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+					val[len++] = SWR_REG_VAL_PACK(1,
+								port_req->dev_num, get_cmd_id(swrm),
+								SWRS_DPn_FLOW_CTRL_N_REPEAT_PERIOD(
+									port_req->slave_port_id));
+				}
+
+				if (len < SWRM_MAX_PORT_REG) {
+					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+					val[len++] = SWR_REG_VAL_PACK(1,
+								port_req->dev_num, get_cmd_id(swrm),
+								SWRS_DPn_FLOW_CTRL_M_VALID_SAMPLE(
+									port_req->slave_port_id));
+				}
+			} else {
+				if (len < SWRM_MAX_PORT_REG) {
+					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
+					val[len++] = SWR_REG_VAL_PACK(0, port_req->dev_num,
+								get_cmd_id(swrm),
+								SWRS_DP_PORT_CONTROL(slv_port_id));
+				}
+
+				if (len < SWRM_MAX_PORT_REG &&
+					(swrm->master_id == MASTER_ID_BT)) {
 					reg[len] = SWRM_CMD_FIFO_WR_CMD(swrm->ee_val);
 					val[len++] = SWR_REG_VAL_PACK(0, port_req->dev_num,
 							get_cmd_id(swrm),
-							SWRS_DPn_FEATURE_EN(port_req->slave_port_id));
+							SWRS_DPn_FEATURE_EN(
+								port_req->slave_port_id));
 				}
+
 			}
 
 			port_req->ch_en = port_req->req_ch;
 			dev_offset[port_req->dev_num] = port_req->offset1;
 		}
+
 		if (swrm->master_id == MASTER_ID_TX) {
 			mport->sinterval = sinterval;
 			mport->lane_ctrl = lane_ctrl;
 		} else if (swrm->master_id == MASTER_ID_BT) {
 			mport->sinterval = sinterval;
 			mport->lane_ctrl = lane_ctrl;
-			mport->word_length = 0xF;
 			mport->hstart = 1;
 			mport->hstop = 0xF;
 		}
@@ -1880,44 +1924,57 @@ static void swrm_copy_data_port_config(struct swr_master *master, u8 bank)
 		mport->offset1 = controller_offset;
 		value |= (mport->sinterval & 0xFF);
 
-		reg[len] = SWRM_DP_PORT_CTRL_BANK((i + 1), bank);
-		val[len++] = value;
-		dev_dbg(swrm->dev, "%s: mport :%d, reg: 0x%x, val: 0x%x\n",
-			__func__, (i + 1),
-			(SWRM_DP_PORT_CTRL_BANK((i + 1), bank)), value);
+		if (len < SWRM_MAX_PORT_REG) {
+			reg[len] = SWRM_DP_PORT_CTRL_BANK((i + 1), bank);
+			val[len++] = value;
+			dev_dbg(swrm->dev, "%s: mport :%d, reg: 0x%x, val: 0x%x\n",
+				__func__, (i + 1),
+				(SWRM_DP_PORT_CTRL_BANK((i + 1), bank)), value);
+		}
 
-		reg[len] = SWRM_DP_SAMPLECTRL2_BANK((i + 1), bank);
-		val[len++] = ((mport->sinterval >> 8) & 0xFF);
+		if (len < SWRM_MAX_PORT_REG) {
+			reg[len] = SWRM_DP_SAMPLECTRL2_BANK((i + 1), bank);
+			val[len++] = ((mport->sinterval >> 8) & 0xFF);
+		}
 
-		if (mport->lane_ctrl != SWR_INVALID_PARAM) {
+		if (len < SWRM_MAX_PORT_REG
+			&& mport->lane_ctrl != SWR_INVALID_PARAM) {
 			reg[len] = SWRM_DP_PORT_CTRL_2_BANK((i + 1), bank);
 			val[len++] = mport->lane_ctrl;
 		}
-		if (mport->word_length != SWR_INVALID_PARAM) {
+
+		if (len < SWRM_MAX_PORT_REG
+			&& mport->word_length != SWR_INVALID_PARAM) {
 			reg[len] = SWRM_DP_BLOCK_CTRL_1((i + 1));
 			val[len++] = mport->word_length;
 		}
 
-		if (mport->blk_grp_count != SWR_INVALID_PARAM) {
+		if (len < SWRM_MAX_PORT_REG
+			&& mport->blk_grp_count != SWR_INVALID_PARAM) {
 			reg[len] = SWRM_DP_BLOCK_CTRL2_BANK((i + 1), bank);
 			val[len++] = mport->blk_grp_count;
 		}
-		if (mport->hstart != SWR_INVALID_PARAM
+
+		if (len < SWRM_MAX_PORT_REG) {
+			if (mport->hstart != SWR_INVALID_PARAM
 				&& mport->hstop != SWR_INVALID_PARAM) {
-			reg[len] = SWRM_DP_PORT_HCTRL_BANK((i + 1), bank);
-			hparams = (mport->hstop << 4) | mport->hstart;
-			val[len++] = hparams;
-		} else {
-			reg[len] = SWRM_DP_PORT_HCTRL_BANK((i + 1), bank);
-			hparams = (SWR_HSTOP_MAX_VAL << 4) | SWR_HSTART_MIN_VAL;
-			val[len++] = hparams;
+				reg[len] = SWRM_DP_PORT_HCTRL_BANK((i + 1), bank);
+				hparams = (mport->hstop << 4) | mport->hstart;
+				val[len++] = hparams;
+			} else {
+				reg[len] = SWRM_DP_PORT_HCTRL_BANK((i + 1), bank);
+				hparams = (SWR_HSTOP_MAX_VAL << 4) | SWR_HSTART_MIN_VAL;
+				val[len++] = hparams;
+			}
 		}
-		if (mport->blk_pack_mode != SWR_INVALID_PARAM) {
+
+		if (len < SWRM_MAX_PORT_REG
+			&& mport->blk_pack_mode != SWR_INVALID_PARAM) {
 			reg[len] = SWRM_DP_BLOCK_CTRL3_BANK((i + 1), bank);
 			val[len++] = mport->blk_pack_mode;
 		}
-		mport->ch_en = mport->req_ch;
 
+		mport->ch_en = mport->req_ch;
 	}
 	swrm_reg_dump(swrm, reg, val, len, __func__);
 	swr_master_bulk_write(swrm, reg, val, len);
@@ -1995,6 +2052,11 @@ static int swrm_update_clk_base_and_scale(struct swr_master *master, u8 inactive
 	u32 status = 0, val;
 	int clk_scale = 1; /* DIV2 */
 
+	if (!swrm) {
+		pr_err_ratelimited("%s: swrm is null\n", __func__);
+		return -EINVAL;
+	}
+
 	val = swr_master_read(swrm, SWRM_MCP_SLV_STATUS);
 	list_for_each_entry(swr_dev, &master->devices, dev_list) {
 		if (swr_dev->dev_num == 0)
@@ -2052,8 +2114,6 @@ static int swrm_slvdev_datapath_control(struct swr_master *master, bool enable)
 		}
 		clear_bit(DISABLE_PENDING, &swrm->port_req_pending);
 		swrm_cleanup_disabled_port_reqs(master);
-		/* reset enable_count to 0 in SSR if master is already down */
-		swrm->pcm_enable_count = 0;
 		if (!swrm_is_port_en(master)) {
 			dev_dbg(&master->dev, "%s: pm_runtime auto suspend triggered\n",
 				__func__);
@@ -2232,6 +2292,9 @@ static int swrm_connect_port(struct swr_master *master,
 			port_req->num_ch = portinfo->num_ch[i];
 			port_req->ch_rate = portinfo->ch_rate[i];
 			port_req->req_ch_rate = portinfo->ch_rate[i];
+			port_req->word_length = portinfo->bit_width[i];
+			if (port_req->word_length != 0)
+				--port_req->word_length; /* subtract 1 to write to register */
 			if (swrm_is_fractional_sample_rate(port_req->ch_rate))
 				port_req->ch_rate = swrm_adjust_sample_rate(port_req->ch_rate);
 			port_req->ch_en = 0;
@@ -2244,7 +2307,7 @@ static int swrm_connect_port(struct swr_master *master,
 			"%s: mstr port %d, slv port %d ch_rate %d num_ch %d req_ch_rate %d\n",
 			__func__, (port_req->master_port_id + 1),
 			(port_req->slave_port_id + 1), port_req->ch_rate,
- 			port_req->num_ch, port_req->req_ch_rate);
+			port_req->num_ch, port_req->req_ch_rate);
 		/* Put the port req on master port */
 		mport = &(swrm->mport_cfg[mstr_port_id]);
 		mport->port_en = true;
@@ -2331,16 +2394,10 @@ static int swrm_disconnect_port(struct swr_master *master,
 			mport->ch_rate = 0;
 			swrm_update_bus_clk(swrm);
 		} else {
-#ifdef OPLUS_ARCH_EXTENDS
-/* add condition to update mport chrate during disconnect port. CR-3779547 and CR-3822295 */
 			if (mport->ch_rate > 0 && mport->req_ch != 0) {
 				mport->ch_rate -= port_req->ch_rate;
 				swrm_update_bus_clk(swrm);
 			}
-#else /* OPLUS_ARCH_EXTENDS */
-			mport->ch_rate -= port_req->ch_rate;
-			swrm_update_bus_clk(swrm);
-#endif /* OPLUS_ARCH_EXTENDS */
 		}
 		num_port++;
 	}
@@ -2471,12 +2528,7 @@ static void swrm_process_change_enum_slave_status(struct swr_mstr_ctrl *swrm)
 	}
 
 	num_enum_devs = 0;
-#ifdef OPLUS_ARCH_EXTENDS
-/* fix coverity issue */
 	memset(enum_devnum, 0, (SWR_MAX_DEV_NUM * 2 * sizeof(u8)));
-#else /* OPLUS_ARCH_EXTENDS */
-	memset(enum_devnum, 0, sizeof(SWR_MAX_DEV_NUM * 2 * sizeof(u8)));
-#endif /* OPLUS_ARCH_EXTENDS */
 	chg_sts = swrm_check_slave_change_status(swrm, enum_devnum, &num_enum_devs);
 
 	if (num_enum_devs == 0)
@@ -2490,7 +2542,7 @@ static void swrm_process_change_enum_slave_status(struct swr_mstr_ctrl *swrm)
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 			dev_info(swrm->dev,
 				"%s: device %d got detached, dev_up:%d, state:%d\n",
-				__func__, devnum, swrm->dev_up,swrm->state);
+				__func__, devnum, swrm->dev_up, swrm->state);
 			if (!strcmp(dev_name(swrm->dev), "va_swr_ctrl") && (devnum == 1)) {
 				ratelimited_fb("payload@@%s %s:device %d got detached",
 					dev_driver_string(swrm->dev), dev_name(swrm->dev), devnum);
@@ -2500,7 +2552,7 @@ static void swrm_process_change_enum_slave_status(struct swr_mstr_ctrl *swrm)
 					"%s: device %d got detached\n", __func__, devnum);
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 #ifdef OPLUS_ARCH_EXTENDS
-			if (!strcmp(dev_name(swrm->dev), "va_swr_ctrl") && (devnum == 1) &&
+			if ((!strcmp(dev_name(swrm->dev), "va_swr_ctrl") || !strcmp(dev_name(swrm->dev), "rx_swr_ctrl")) && (devnum == 1) &&
 				(swrm->state != SWR_MSTR_SSR && swrm->dev_up) &&
 				(ktime_after(ktime_get(), ktime_add_ms(ssr_time, SWRM_FIFO_FAILED_LIMIT_MS)))) {
 				ssr_time = ktime_get();
@@ -2527,11 +2579,6 @@ static void swrm_process_change_enum_slave_status(struct swr_mstr_ctrl *swrm)
 			dev_dbg(swrm->dev, "%s: device %d has pending interrupt\n",
 					__func__, devnum);
 			break;
-#ifdef OPLUS_ARCH_EXTENDS
-/* fix coverity issue */
-		default:
-			break;
-#endif /* OPLUS_ARCH_EXTENDS */
 		}
 	}
 }
@@ -2547,6 +2594,7 @@ static irqreturn_t swr_mstr_interrupt(int irq, void *dev)
 	struct swr_device *swr_dev;
 	struct swr_master *mstr = &swrm->master;
 	int retry = 5;
+	bool interrupt_handled = false;
 
 	if (unlikely(swrm_lock_sleep(swrm) == false)) {
 		dev_err_ratelimited(swrm->dev, "%s Failed to hold suspend\n", __func__);
@@ -2599,6 +2647,20 @@ handle_irq:
 					__func__);
 				break;
 			}
+
+			list_for_each_entry(swr_dev, &mstr->devices, dev_list) {
+				if (swr_dev->dev_num != devnum)
+					continue;
+				if (swr_dev->ignore_nested_irq) {
+					swr_device_handle_interrupt(swr_dev, devnum);
+					interrupt_handled = true;
+					break;
+				}
+			}
+
+			if (interrupt_handled)
+				break;
+
 			swrm_cmd_fifo_rd_cmd(swrm, &temp, devnum,
 						get_cmd_id(swrm),
 						SWRS_SCP_INT_STATUS_CLEAR_1, 1);
@@ -2660,8 +2722,10 @@ handle_irq:
 				"%s: SWR read FIFO underflow fifo status %x\n",
 				__func__, value);
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
-			ratelimited_fb("payload@@%s %s:SWR read FIFO underflow fifo status 0x%x",
-				dev_driver_string(swrm->dev), dev_name(swrm->dev), value);
+			if (strncmp(dev_name(swrm->dev), "bt_swr_mstr", sizeof("bt_swr_mstr"))) {
+				ratelimited_fb("payload@@%s %s:SWR read FIFO underflow fifo status 0x%x",
+					dev_driver_string(swrm->dev), dev_name(swrm->dev), value);
+			}
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 			break;
 		case SWRM_INTERRUPT_STATUS_WR_CMD_FIFO_OVERFLOW:
@@ -2756,7 +2820,6 @@ handle_irq:
 				swrm->clk_stop_wakeup = false;
 			}
 			break;
-#ifdef CONFIG_SWRM_VER_2P0
 		case SWRM_INTERRUPT_STATUS_CMD_IGNORED_AND_EXEC_CONTINUED:
 			value = swr_master_read(swrm, SWRM_CMD_FIFO_STATUS(swrm->ee_val));
 			dev_err_ratelimited(swrm->dev,
@@ -2764,15 +2827,6 @@ handle_irq:
 					__func__, value);
 			/* Wait 3.5ms to clear */
 			usleep_range(3500, 3505);
-			break;
-#endif
-		case SWRM_INTERRUPT_STATUS_DOUT_RATE_MISMATCH:
-			dev_err(swrm->dev,
-				"%s: SWR Port Channel rate mismatch\n", __func__);
-			swrm->intr_mask &=
-				~SWRM_INTERRUPT_STATUS_DOUT_RATE_MISMATCH;
-			swr_master_write(swrm,
-				SWRM_INTERRUPT_EN(swrm->ee_val), swrm->intr_mask);
 			break;
 		default:
 			dev_err_ratelimited(swrm->dev,
@@ -2818,6 +2872,7 @@ exit:
 static irqreturn_t swrm_wakeup_interrupt(int irq, void *dev)
 {
 	struct swr_mstr_ctrl *swrm = dev;
+	struct irq_data *irqd;
 	int ret = IRQ_HANDLED;
 
 	if (!swrm || !(swrm->dev)) {
@@ -2828,17 +2883,15 @@ static irqreturn_t swrm_wakeup_interrupt(int irq, void *dev)
 	mutex_lock(&swrm->devlock);
 	if (swrm->state == SWR_MSTR_SSR || !swrm->dev_up) {
 		if (swrm->wake_irq > 0) {
-			if (unlikely(!irq_get_irq_data(swrm->wake_irq))) {
+			irqd = irq_get_irq_data(swrm->wake_irq);
+			if (unlikely(!irqd)) {
 				pr_err_ratelimited("%s: irq data is NULL\n", __func__);
 				mutex_unlock(&swrm->devlock);
 				return IRQ_NONE;
 			}
 			mutex_lock(&swrm->irq_lock);
-			if (!irqd_irq_disabled(
-			irq_get_irq_data(swrm->wake_irq))) {
-				irq_set_irq_wake(swrm->wake_irq, 0);
+			if (!irqd_irq_disabled(irqd))
 				disable_irq_nosync(swrm->wake_irq);
-			}
 			mutex_unlock(&swrm->irq_lock);
 		}
 		mutex_unlock(&swrm->devlock);
@@ -2850,15 +2903,14 @@ static irqreturn_t swrm_wakeup_interrupt(int irq, void *dev)
 		goto exit;
 	}
 	if (swrm->wake_irq > 0) {
-		if (unlikely(!irq_get_irq_data(swrm->wake_irq))) {
+		irqd = irq_get_irq_data(swrm->wake_irq);
+		if (unlikely(!irqd)) {
 			pr_err_ratelimited("%s: irq data is NULL\n", __func__);
 			return IRQ_NONE;
 		}
 		mutex_lock(&swrm->irq_lock);
-		if (!irqd_irq_disabled(irq_get_irq_data(swrm->wake_irq))) {
-			irq_set_irq_wake(swrm->wake_irq, 0);
+		if (!irqd_irq_disabled(irqd))
 			disable_irq_nosync(swrm->wake_irq);
-		}
 		mutex_unlock(&swrm->irq_lock);
 	}
 	pm_runtime_get_sync(swrm->dev);
@@ -3122,14 +3174,6 @@ static int swrm_master_init(struct swr_mstr_ctrl *swrm)
 		value[len++] = 0x01;
 	}
 
-#ifdef CONFIG_SWRM_VER_1P7
-	reg[len] = SWRM_MCP_BUS_CTRL;
-	if (swrm->version < SWRM_VERSION_1_7)
-		value[len++] = 0x2;
-	else
-		value[len++] = 0x2 << swrm->ee_val;
-#endif
-
 	/* Set IRQ to PULSE */
 	reg[len] = SWRM_COMP_CFG;
 	value[len++] = 0x02;
@@ -3217,6 +3261,56 @@ static void swrm_notify_work_fn(struct work_struct *work)
 	swrm_wcd_notify(swrm->pdev, SWR_DEVICE_DOWN, NULL);
 }
 
+
+static ssize_t swr_mstr_ctrl_proc_read(struct file *filep, char __user *buf,
+		size_t size, loff_t *ppos)
+{
+	int i, reg_val, len;
+	ssize_t ret = 0;
+	char tmp_buf[SWR_MSTR_MAX_BUF_LEN];
+	struct swr_mstr_ctrl *swrm = NULL;
+
+	if (!size || !filep || !ppos || !buf || *ppos < 0)
+		return -EINVAL;
+
+	swrm = pde_data(file_inode(filep));
+	if (!swrm)
+		return -EINVAL;
+
+	i = ((int) *ppos + SWRM_BASE);
+
+	for (; i <= SWRM_MAX_REGISTER; i += 4) {
+
+		/* No registers between SWRM_REG_GAP_START to SWRM_REG_GAP_END */
+		if (i > SWRM_REG_GAP_START && i < SWRM_REG_GAP_END)
+			continue;
+
+		usleep_range(100, 150);
+		reg_val = swr_master_read(swrm, i);
+		len = scnprintf(tmp_buf, 25, "0x%.3x: 0x%.2x\n", i, reg_val);
+		if (len < 0) {
+			ret = -EFAULT;
+			goto copy_err;
+		}
+		if ((ret + len) >= size - 1)
+			break;
+		if (copy_to_user((buf + ret), tmp_buf, len)) {
+			ret = -EFAULT;
+			goto copy_err;
+		}
+		*ppos += 4;
+		ret += len;
+	}
+
+copy_err:
+	return ret;
+
+
+}
+static const struct proc_ops swr_mstr_ctrl_proc_ops = {
+	.proc_read = swr_mstr_ctrl_proc_read,
+};
+
 static int swrm_probe(struct platform_device *pdev)
 {
 	struct swr_mstr_ctrl *swrm;
@@ -3226,6 +3320,7 @@ static int swrm_probe(struct platform_device *pdev)
 	int ret = 0;
 	struct clk *lpass_core_hw_vote = NULL;
 	struct clk *lpass_core_audio = NULL;
+	struct proc_dir_entry *swr_mstr_ctrl_regdump_file = NULL;
 	u32 swrm_hw_ver = 0;
 
 	/* Allocate soundwire master driver structure */
@@ -3348,7 +3443,7 @@ static int swrm_probe(struct platform_device *pdev)
 		dev_err(swrm->dev, "missing port mapping\n");
 		goto err_pdata_fail;
 	}
-	swrm->pcm_enable_count = 0;
+
 	map_length = map_size / (3 * sizeof(u32));
 	if (num_ports > SWR_MSTR_PORT_LEN) {
 		dev_err(&pdev->dev, "%s:invalid number of swr ports\n",
@@ -3457,8 +3552,8 @@ static int swrm_probe(struct platform_device *pdev)
 
 		if (swrm->master_id == MASTER_ID_TX || swrm->master_id == MASTER_ID_BT) {
 			swrm->mport_cfg[i].sinterval = 0xFFFF;
-			if (swrm->master_id == MASTER_ID_BT && i > 3)
-				swrm->mport_cfg[i].offset1 = 0x14;
+			if (swrm->master_id == MASTER_ID_BT)
+				swrm->mport_cfg[i].offset1 = i * 0x14;
 			else
 				swrm->mport_cfg[i].offset1 = 0x00;
 			swrm->mport_cfg[i].offset2 = 0x00;
@@ -3567,12 +3662,10 @@ static int swrm_probe(struct platform_device *pdev)
 				& SWRM_COMP_PARAMS_WR_FIFO_DEPTH) >> 10);
 
 	swrm_hw_ver = swr_master_read(swrm, SWRM_COMP_HW_VERSION);
-	if (swrm->version != swrm_hw_ver) {
+	if (swrm->version != swrm_hw_ver)
 		dev_info(&pdev->dev,
 			 "%s: version specified in dtsi: 0x%x not match with HW read version 0x%x\n",
 			 __func__, swrm->version, swrm_hw_ver);
-		swrm->version = swrm_hw_ver;
-	}
 
 	swrm->num_auto_enum = ((swr_master_read(swrm, SWRM_COMP_PARAMS)
                                 & SWRM_COMP_PARAMS_AUTO_ENUM_SLAVES) >> 20);
@@ -3631,6 +3724,24 @@ static int swrm_probe(struct platform_device *pdev)
 				   &swrm_debug_dump_ops);
 	}
 #endif
+
+	/*
+	 * gracefully handle proc dir creation failure
+	 * if creation fails probe shoul not fail.
+	 */
+	swrm->swr_mstr_ctrl_proc_entry = proc_mkdir(dev_name(&pdev->dev), NULL);
+	if (swrm->swr_mstr_ctrl_proc_entry) {
+		swr_mstr_ctrl_regdump_file = proc_create_data("swr_mstr_ctrl_regdump",
+				0444, swrm->swr_mstr_ctrl_proc_entry,
+				&swr_mstr_ctrl_proc_ops, swrm);
+		if (!swr_mstr_ctrl_regdump_file) {
+			dev_err(&pdev->dev, "%s: error creating proc read interface\n",
+					__func__);
+			proc_remove(swrm->swr_mstr_ctrl_proc_entry);
+			swrm->swr_mstr_ctrl_proc_entry = NULL;
+		}
+	}
+
 	pm_runtime_set_autosuspend_delay(&pdev->dev, auto_suspend_timer);
 	pm_runtime_use_autosuspend(&pdev->dev);
 	pm_runtime_set_active(&pdev->dev);
@@ -3684,18 +3795,30 @@ err_memory_fail:
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static void swrm_remove(struct platform_device *pdev)
+#else
+static int swrm_remove(struct platform_device *pdev)
+#endif
 {
 	struct swr_mstr_ctrl *swrm = platform_get_drvdata(pdev);
+	struct irq_data *irqd;
+	int ret = 0;
+
+	if (swrm->swr_mstr_ctrl_proc_entry)
+		proc_remove(swrm->swr_mstr_ctrl_proc_entry);
 
 	if (swrm->reg_irq) {
 		swrm->reg_irq(swrm->handle, swr_mstr_interrupt,
 				swrm, SWR_IRQ_FREE);
 	} else if (swrm->irq) {
-		if (irq_get_irq_data(swrm->irq) != NULL)
-			irqd_set_trigger_type(
-				irq_get_irq_data(swrm->irq),
-				IRQ_TYPE_NONE);
+		irqd = irq_get_irq_data(swrm->irq);
+		if (unlikely(!irqd)) {
+			pr_err_ratelimited("%s: irq data is NULL\n", __func__);
+			ret = IRQ_NONE;
+			goto exit;
+		}
+		irqd_set_trigger_type(irqd, IRQ_TYPE_NONE);
 		if (swrm->swr_irq_wakeup_capable) {
 			irq_set_irq_wake(swrm->irq, 0);
 			device_init_wakeup(swrm->dev, false);
@@ -3722,6 +3845,12 @@ static void swrm_remove(struct platform_device *pdev)
 	mutex_destroy(&swrm->runtime_lock);
 	cpu_latency_qos_remove_request(&swrm->pm_qos_req);
 	devm_kfree(&pdev->dev, swrm);
+exit:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+	return;
+#else
+	return ret;
+#endif
 }
 
 static int swrm_clk_pause(struct swr_mstr_ctrl *swrm)
@@ -3743,11 +3872,12 @@ static int swrm_runtime_resume(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
 	struct swr_mstr_ctrl *swrm = platform_get_drvdata(pdev);
-	int ret = 0, val = 0;
+	int ret = 0;
 	bool swrm_clk_req_err = false;
 	bool hw_core_err = false, aud_core_err = false;
 	struct swr_master *mstr = &swrm->master;
 	struct swr_device *swr_dev;
+	struct irq_data *irqd;
 	u32 temp = 0;
 
 	dev_dbg(dev, "%s: pm_runtime: resume, state:%d\n",
@@ -3778,8 +3908,8 @@ static int swrm_runtime_resume(struct device *dev)
 	    (swrm->state == SWR_MSTR_SSR && swrm->dev_up)) {
 		if (swrm->clk_stop_mode0_supp) {
 			if (swrm->wake_irq > 0) {
-				if (unlikely(!irq_get_irq_data
-				    (swrm->wake_irq))) {
+				irqd = irq_get_irq_data(swrm->wake_irq);
+				if (unlikely(!irqd)) {
 					pr_err_ratelimited("%s: irq data is NULL\n",
 						__func__);
 					mutex_unlock(&swrm->reslock);
@@ -3787,10 +3917,8 @@ static int swrm_runtime_resume(struct device *dev)
 					return IRQ_NONE;
 				}
 				mutex_lock(&swrm->irq_lock);
-				if (!irqd_irq_disabled(irq_get_irq_data(swrm->wake_irq))) {
-					irq_set_irq_wake(swrm->wake_irq, 0);
+				if (!irqd_irq_disabled(irqd))
 					disable_irq_nosync(swrm->wake_irq);
-				}
 				mutex_unlock(&swrm->irq_lock);
 			}
 			if (swrm->ipc_wakeup)
@@ -3853,16 +3981,10 @@ static int swrm_runtime_resume(struct device *dev)
 			}
 			/*wake up from clock stop*/
 #ifdef CONFIG_SWRM_VER_2P0
-			val = 0x01;
 			swr_master_write(swrm,
-				SWRM_CLK_CTRL(swrm->ee_val), val);
+				SWRM_CLK_CTRL(swrm->ee_val), 0x01);
 #else
-			if (swrm->version < SWRM_VERSION_1_7)
-				val = 0x2;
-			else
-				val = 0x2 << swrm->ee_val;
-
-			swr_master_write(swrm, SWRM_MCP_BUS_CTRL, val);
+			swr_master_write(swrm, SWRM_MCP_BUS_CTRL, 0x2);
 #endif
 			/* clear and enable bus clash interrupt */
 			swr_master_write(swrm,
@@ -3968,7 +4090,7 @@ static int swrm_runtime_suspend(struct device *dev)
 			/* Mask bus clash interrupt */
 			swrm->intr_mask &= ~((u32)0x08);
 			swr_master_write(swrm, SWRM_INTERRUPT_EN(swrm->ee_val),
-					swrm->intr_mask);
+					 swrm->intr_mask);
 			mutex_unlock(&swrm->reslock);
 			/* clock stop sequence */
 			swrm_cmd_fifo_wr_cmd(swrm, 0x2, 0xF, 0xF,
@@ -3990,12 +4112,8 @@ chk_lnk_status:
 		if (swrm->clk_stop_mode0_supp) {
 			if (swrm->wake_irq > 0) {
 				irq_data = irq_get_irq_data(swrm->wake_irq);
-				mutex_lock(&swrm->irq_lock);
-				if (irq_data && irqd_irq_disabled(irq_data)) {
-					irq_set_irq_wake(swrm->wake_irq, 1);
+				if (irq_data && irqd_irq_disabled(irq_data))
 					enable_irq(swrm->wake_irq);
-				}
-				mutex_unlock(&swrm->irq_lock);
 			} else if (swrm->ipc_wakeup) {
 				//msm_aud_evt_blocking_notifier_call_chain(
 				//	SWR_WAKE_IRQ_REGISTER, (void *)swrm);
@@ -4086,7 +4204,6 @@ int swrm_register_wake_irq(struct swr_mstr_ctrl *swrm)
 			}
 			swrm->wake_irq = dir_apps_irq;
 		}
-		mutex_lock(&swrm->irq_lock);
 		ret = request_threaded_irq(swrm->wake_irq, NULL,
 					   swrm_wakeup_interrupt,
 					   IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
@@ -4094,11 +4211,9 @@ int swrm_register_wake_irq(struct swr_mstr_ctrl *swrm)
 		if (ret) {
 			dev_err_ratelimited(swrm->dev, "%s: Failed to request irq %d\n",
 				__func__, ret);
-			mutex_unlock(&swrm->irq_lock);
 			return -EINVAL;
 		}
 		irq_set_irq_wake(swrm->wake_irq, 1);
-		mutex_unlock(&swrm->irq_lock);
 	}
 	return ret;
 }
@@ -4551,7 +4666,7 @@ static int swrm_suspend(struct device *dev)
 			dev_dbg(swrm->dev, "%s: suspend failed state %d, wlock %d\n",
 				 __func__, swrm->pm_state,
 				 swrm->wlock_holders);
-			return 0;
+			return -EBUSY;
 		} else {
 			dev_dbg(swrm->dev,
 				"%s: done, state %d, wlock %d\n",

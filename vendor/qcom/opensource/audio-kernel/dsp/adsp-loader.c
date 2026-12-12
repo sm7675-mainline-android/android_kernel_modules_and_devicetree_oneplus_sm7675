@@ -23,10 +23,10 @@
 #endif /* OPLUS_ARCH_EXTENDS */
 #include <linux/remoteproc.h>
 #include <linux/remoteproc/qcom_rproc.h>
+#include <linux/version.h>
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 #include <soc/oplus/system/oplus_mm_kevent_fb.h>
-#define OPLUS_AUDIO_EVENTID_AUDIO_DAEMON     10050
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 #define Q6_PIL_GET_DELAY_MS 100
@@ -92,7 +92,7 @@ struct adsp_loader_private {
 	struct kobject *boot_adsp_obj;
 	struct attribute_group *attr_group;
 	char *adsp_fw_name;
-	char *adsp_dtb_name;
+	bool ssr_triggered;
 #ifdef OPLUS_ARCH_EXTENDS
 	bool ssr_deferred;
 	bool ssr_pending;
@@ -128,26 +128,29 @@ static void adsp_loader_unload(struct platform_device *pdev);
 static enum adsp_rproc_state rproc_state = RPROC_ADSP_NULL;
 #endif /* OPLUS_ARCH_EXTENDS */
 
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for The sound card is not registered yet, so adsp ssr cannot be executed. case 07926814 */
+static bool is_initial_boot = false;
+#endif /* OPLUS_ARCH_EXTENDS */
+
 static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 {
 	struct platform_device *pdev = adsp_private;
 	struct adsp_loader_private *priv = NULL;
 	const char *adsp_dt = "qcom,adsp-state";
-	const char *stage = "loader-setup";
 	int rc = 0;
-	u32 adsp_state = SPF_SUBSYS_UNKNOWN;
+	u32 adsp_state;
 	struct property *prop;
 	int size;
 	phandle rproc_phandle;
 	struct rproc *rproc;
 
 	if (!pdev) {
-		pr_err("adsp-loader: boot requested without platform device\n");
-		return;
+		dev_err(&pdev->dev, "%s: Platform device null\n", __func__);
+		goto fail;
 	}
 
 	if (!pdev->dev.of_node) {
-		rc = -ENODEV;
 		dev_err(&pdev->dev,
 			"%s: Device tree information missing\n", __func__);
 		goto fail;
@@ -155,17 +158,24 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 
 	priv = platform_get_drvdata(pdev);
 	if (!priv) {
-		rc = -ENODEV;
 		dev_err(&pdev->dev,
 		" %s: Private data get failed\n", __func__);
 		goto fail;
 	}
 
-	stage = "read-adsp-state";
 	rc = of_property_read_u32(pdev->dev.of_node, adsp_dt, &adsp_state);
 	if (rc) {
 		dev_err(&pdev->dev,
 			"%s: ADSP state = %x\n", __func__, adsp_state);
+	}
+
+	if (priv->ssr_triggered) {
+		priv->ssr_triggered = false;
+		if (rc)
+			adsp_state = SPF_SUBSYS_DOWN;
+	} else if (rc) {
+		dev_err(&pdev->dev,
+			"%s: failed to read adsp state\n", __func__);
 		goto fail;
 	}
 
@@ -179,10 +189,8 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 
 	rproc_phandle = be32_to_cpup(prop->value);
 	priv->pil_h = rproc_get_by_phandle(rproc_phandle);
-	if (!priv->pil_h) {
-		rc = -EPROBE_DEFER;
+	if (!priv->pil_h)
 		goto fail;
-	}
 
 	rproc = priv->pil_h;
 	if (!strcmp(rproc->name, "modem")) {
@@ -204,11 +212,7 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 
 load_adsp:
 	{
-		dev_dbg(&pdev->dev, "ADSP boot: checking APM readiness timeout=%ums\n",
-			ADSP_LOADER_APM_TIMEOUT_MS);
 		adsp_state = spf_core_is_apm_ready(ADSP_LOADER_APM_TIMEOUT_MS);
-		dev_dbg(&pdev->dev, "ADSP boot: APM state=%u rproc_state=%d\n",
-			adsp_state, READ_ONCE(((struct rproc *)priv->pil_h)->state));
 		if (adsp_state == SPF_SUBSYS_DOWN) {
 			if (!priv->adsp_fw_name) {
 				dev_info(&pdev->dev, "%s: Load default ADSP\n",
@@ -216,7 +220,6 @@ load_adsp:
 			} else {
 				dev_info(&pdev->dev, "%s: Load ADSP with fw name %s\n",
 					__func__, priv->adsp_fw_name);
-				stage = "set-firmware";
 				rc = rproc_set_firmware(priv->pil_h,
 					priv->adsp_fw_name);
 				if (rc) {
@@ -225,22 +228,6 @@ load_adsp:
 					goto fail;
 				}
 			}
-			if (!priv->adsp_dtb_name) {
-				dev_info(&pdev->dev, "%s: Load default ADSP DTB\n",
-					__func__);
-			} else {
-				dev_info(&pdev->dev, "%s: Load ADSP DTB with fw name %s\n",
-					__func__, priv->adsp_dtb_name);
-				stage = "set-dtb-firmware";
-				rc = qcom_rproc_set_dtb_firmware(priv->pil_h,
-					priv->adsp_dtb_name);
-				if (rc) {
-					dev_err(&pdev->dev, "%s: rproc set dtb firmware failed,\n",
-						__func__);
-					goto fail;
-				}
-			}
-			stage = "rproc-boot";
 			rc = rproc_boot(priv->pil_h);
 			if (rc) {
 				dev_err(&pdev->dev, "%s: pil get failed,\n",
@@ -252,14 +239,12 @@ load_adsp:
 				"%s: ADSP state = %x\n", __func__, adsp_state);
 		}
 
-		dev_dbg(&pdev->dev, "ADSP boot worker result: APM state=%u rproc_state=%d\n",
-			adsp_state, READ_ONCE(((struct rproc *)priv->pil_h)->state));
+		dev_dbg(&pdev->dev, "%s: Q6/ADSP image is loaded\n", __func__);
 		return;
 	}
 
 fail:
-	dev_err(&pdev->dev, "%s: Q6 image loading failed stage=%s rc=%d\n",
-		__func__, stage, rc);
+	dev_err(&pdev->dev, "%s: Q6 image loading failed\n", __func__);
 }
 
 static void adsp_loader_do(struct platform_device *pdev)
@@ -333,7 +318,6 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
 	}
 #endif /* OPLUS_ARCH_EXTENDS */
 
-	dev_err(&pdev->dev, "requesting for ADSP restart\n");
 #ifdef OPLUS_ARCH_EXTENDS
 /* Add for ignore adsp ssr request when not boot up. case 07444056 */
 	if ((rproc_state != RPROC_ADSP_BOOT_UP) && (rproc_state != RPROC_ADSP_NULL)) {
@@ -344,16 +328,19 @@ static ssize_t adsp_ssr_store(struct kobject *kobj,
 	}
 #endif /* OPLUS_ARCH_EXTENDS */
 
+	dev_err(&pdev->dev, "requesting for ADSP restart\n");
+
 #ifdef OPLUS_ARCH_EXTENDS
 /* Add for limit ssr */
 	ssr_time = ktime_get();
 	priv->ssr_pending = false;
 #endif /* OPLUS_ARCH_EXTENDS */
+	priv->ssr_triggered = true;
 	rproc_shutdown(adsp_dev);
 	adsp_loader_do(adsp_private);
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
-	mm_fb_audio_kevent_named_delay(OPLUS_AUDIO_EVENTID_AUDIO_DAEMON, \
+	mm_fb_audio_kevent_named_delay(OPLUS_AUDIO_EVENTID_DAEMON, \
 		MM_FB_KEY_RATELIMIT_5MIN, 2, "FieldData@@APPS requesting for ADSP restart$$detailData@@audio$$module@@adsp");
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
@@ -406,6 +393,10 @@ bool oplus_daemon_adsp_ssr(void)
 
 	pr_err("%s: enter\n", __func__);
 	mutex_lock(&oplus_ssr_lock);
+	if (!is_initial_boot) {
+		pr_err("%s: The sound card is not registered\n", __func__);
+		goto exit;
+	}
 	if (ktime_after(ktime_get(), ktime_add_ms(ssr_time, ADSP_SSR_LIMIT_MS))) {
 		// ssr request
 	} else {
@@ -445,12 +436,14 @@ bool oplus_daemon_adsp_ssr(void)
 
 	ssr_time = ktime_get();
 	priv->ssr_pending = false;
+	/* Add for always load adsp image when ssr is triggered */
+	priv->ssr_triggered = true;
 	rproc_shutdown(adsp_dev);
 	adsp_loader_do(adsp_private);
 	ret = true;
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
-	mm_fb_audio_kevent_named_delay(OPLUS_AUDIO_EVENTID_AUDIO_DAEMON, \
+	mm_fb_audio_kevent_named_delay(OPLUS_AUDIO_EVENTID_DAEMON, \
 		MM_FB_KEY_RATELIMIT_5MIN, 2, "FieldData@@oplus daemon requesting for ADSP restart$$detailData@@audio$$module@@adsp");
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
@@ -462,6 +455,13 @@ exit:
 	return ret;
 }
 EXPORT_SYMBOL(oplus_daemon_adsp_ssr);
+
+void oplus_set_sound_card_init_done(void)
+{
+	is_initial_boot = true;
+	pr_info("%s: Sound card registered: is_initial_boot: %d\n", __func__, is_initial_boot);
+}
+EXPORT_SYMBOL(oplus_set_sound_card_init_done);
 #endif /* OPLUS_ARCH_EXTENDS */
 
 static ssize_t adsp_boot_store(struct kobject *kobj,
@@ -477,7 +477,7 @@ static ssize_t adsp_boot_store(struct kobject *kobj,
 	}
 
 	if (boot == BOOT_CMD) {
-		pr_debug("adsp-loader: userspace boot request\n");
+		pr_debug("%s: going to call adsp_loader_do\n", __func__);
 		adsp_loader_do(adsp_private);
 	} else if (boot == IMAGE_UNLOAD_CMD) {
 		pr_debug("%s: going to call adsp_unloader\n", __func__);
@@ -516,6 +516,7 @@ static int adsp_loader_init_sysfs(struct platform_device *pdev)
 
 	priv->pil_h = NULL;
 	priv->boot_adsp_obj = NULL;
+	priv->ssr_triggered = false;
 #ifdef OPLUS_ARCH_EXTENDS
 	priv->ssr_deferred = false;
 	priv->ssr_pending = false;
@@ -559,14 +560,18 @@ error_return:
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static void adsp_loader_remove(struct platform_device *pdev)
+#else
+static int adsp_loader_remove(struct platform_device *pdev)
+#endif
 {
 	struct adsp_loader_private *priv = NULL;
 
 	priv = platform_get_drvdata(pdev);
 
 	if (!priv)
-		return;
+		goto exit;
 
 	if (priv->pil_h) {
 		rproc_shutdown(priv->pil_h);
@@ -578,7 +583,12 @@ static void adsp_loader_remove(struct platform_device *pdev)
 		kobject_del(priv->boot_adsp_obj);
 		priv->boot_adsp_obj = NULL;
 	}
-
+exit:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+	return;
+#else
+	return 0;
+#endif
 }
 
 #ifdef OPLUS_ARCH_EXTENDS
@@ -622,7 +632,6 @@ static int adsp_loader_probe(struct platform_device *pdev)
 	size_t len;
 	u32 *buf;
 	const char **adsp_fw_name_array = NULL;
-	const char **adsp_dtb_fw_name_array = NULL;
 	int adsp_fw_cnt;
 	u32* adsp_fw_bit_values = NULL;
 	int i;
@@ -631,7 +640,6 @@ static int adsp_loader_probe(struct platform_device *pdev)
 	int ret = 0;
 	u32 adsp_fuse_not_supported = 0;
 	const char *adsp_fw_name;
-	const char *adsp_dtb_name;
 	struct property *prop;
 	int size;
 	phandle rproc_phandle;
@@ -646,9 +654,8 @@ static int adsp_loader_probe(struct platform_device *pdev)
 	rproc_phandle = be32_to_cpup(prop->value);
 	adsp = rproc_get_by_phandle(rproc_phandle);
 	if (!adsp) {
-		return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
-				     "ADSP remoteproc not registered phandle=%#x\n",
-				     rproc_phandle);
+		dev_err(&pdev->dev, "fail to get rproc\n");
+		return -EPROBE_DEFER;
 	}
 
 	ret = adsp_loader_init_sysfs(pdev);
@@ -660,8 +667,6 @@ static int adsp_loader_probe(struct platform_device *pdev)
 
 	priv = platform_get_drvdata(pdev);
 	priv->pil_h = adsp;
-	dev_dbg(&pdev->dev, "ADSP loader bound rproc=%s state=%d auto_boot=%d\n",
-		adsp->name, READ_ONCE(adsp->state), adsp->auto_boot);
 
 	/* get adsp variant idx */
 	cell = nvmem_cell_get(&pdev->dev, "adsp_variant");
@@ -701,25 +706,7 @@ static int adsp_loader_probe(struct platform_device *pdev)
 						GFP_KERNEL);
 			if (!priv->adsp_fw_name)
 				goto wqueue;
-			strlcpy(priv->adsp_fw_name, adsp_fw_name,
-				fw_name_size);
-
-			ret = of_property_read_string(pdev->dev.of_node,
-						"adsp-dtb-name",
-						 &adsp_dtb_name);
-			if (ret < 0) {
-				dev_dbg(&pdev->dev, "%s: unable to read fw-dtb-name\n",
-					__func__);
-				goto wqueue;
-			}
-
-			fw_name_size = strlen(adsp_dtb_name) + 1;
-			priv->adsp_dtb_name = devm_kzalloc(&pdev->dev,
-						fw_name_size,
-						GFP_KERNEL);
-			if (!priv->adsp_dtb_name)
-				goto wqueue;
-			strscpy(priv->adsp_dtb_name, adsp_dtb_name,
+			strscpy(priv->adsp_fw_name, adsp_fw_name,
 				fw_name_size);
 		}
 		goto wqueue;
@@ -731,7 +718,7 @@ static int adsp_loader_probe(struct platform_device *pdev)
 		goto wqueue;
 	}
 	if (len <= 0 || len > sizeof(u32)) {
-		dev_dbg(&pdev->dev, "%s: nvmem cell length out of range: %d\n",
+		dev_dbg(&pdev->dev, "%s: nvmem cell length out of range: %lu\n",
 			__func__, len);
 		kfree(buf);
 		goto wqueue;
@@ -782,20 +769,6 @@ static int adsp_loader_probe(struct platform_device *pdev)
 		goto wqueue;
 	}
 
-	adsp_dtb_fw_name_array = devm_kzalloc(&pdev->dev,
-				adsp_fw_cnt * sizeof(char *), GFP_KERNEL);
-
-	/* Read ADSP dtb firmware image names */
-	ret = of_property_read_string_array(pdev->dev.of_node,
-					"adsp-dtb-fw-names",
-					adsp_dtb_fw_name_array,
-					adsp_fw_cnt);
-	if (ret < 0) {
-		dev_dbg(&pdev->dev, "%s: unable to read adsp-dtb-fw-names\n",
-			__func__);
-		goto wqueue;
-	}
-
 	for (i = 0; i < adsp_fw_cnt; i++) {
 		if (adsp_fw_bit_values[i] == adsp_var_idx) {
 			fw_name_size = strlen(adsp_fw_name_array[i]) + 1;
@@ -804,16 +777,7 @@ static int adsp_loader_probe(struct platform_device *pdev)
 						GFP_KERNEL);
 			if (!priv->adsp_fw_name)
 				goto wqueue;
-			strlcpy(priv->adsp_fw_name, adsp_fw_name_array[i],
-				fw_name_size);
-
-			fw_name_size = strlen(adsp_dtb_fw_name_array[i]) + 1;
-			priv->adsp_dtb_name = devm_kzalloc(&pdev->dev,
-						fw_name_size,
-						GFP_KERNEL);
-			if (!priv->adsp_dtb_name)
-				goto wqueue;
-			strscpy(priv->adsp_dtb_name, adsp_dtb_fw_name_array[i],
+			strscpy(priv->adsp_fw_name, adsp_fw_name_array[i],
 				fw_name_size);
 			break;
 		}

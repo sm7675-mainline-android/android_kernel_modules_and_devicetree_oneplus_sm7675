@@ -22,6 +22,7 @@
 #include <ipc/gpr-lite.h>
 #include <linux/rpmsg.h>
 #include <linux/of.h>
+#include <linux/version.h>
 
 #include <soc/snd_event.h>
 #include <dsp/audio_notifier.h>
@@ -30,7 +31,7 @@
 #include "feedback/oplus_audio_kernel_fb.h"
 #ifdef dev_err_ratelimited
 #undef dev_err_ratelimited
-#define dev_err_ratelimited dev_err_ratelimited_fb_delay
+#define dev_err_ratelimited dev_err_ratelimited_fb_delay_no_dm
 #endif
 #endif /*CONFIG_OPLUS_FEATURE_MM_FEEDBACK*/
 
@@ -301,7 +302,7 @@ static int gpr_callback(struct rpmsg_device *rpdev, void *buf,
 	unsigned long flags;
 	//uint32_t opcode_type;
 
-	if (len <= GPR_HDR_SIZE) {
+	if (len < GPR_HDR_SIZE) {
 		dev_err_ratelimited(gpr->dev, "GPR: Improper gpr pkt received:%p %d\n",
 			buf, len);
 		return -EINVAL;
@@ -327,13 +328,8 @@ static int gpr_callback(struct rpmsg_device *rpdev, void *buf,
 	__func__ , hdr->dst_port, hdr_size, pkt_size);
 
 	if (hdr->opcode == APM_EVENT_MODULE_TO_CLIENT) {
-#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
-		dev_err_not_fb(gpr->dev, "%s: Acquire wakelock in case of module event with timeout %d",
+		dev_dbg(gpr->dev, "%s: Acquire wakelock in case of module event with timeout %d",
 			__func__, WAKELOCK_TIMEOUT);
-#else
-		dev_err(gpr->dev, "%s: Acquire wakelock in case of module event with timeout %d",
-			__func__, WAKELOCK_TIMEOUT);
-#endif
 		pm_wakeup_ws_event(gpr_priv->wsource, WAKELOCK_TIMEOUT, true);
 	}
 	svc_id = hdr->dst_port;
@@ -366,10 +362,14 @@ static int gpr_callback(struct rpmsg_device *rpdev, void *buf,
 	return 0;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static int gpr_device_match(struct device *dev, const struct device_driver *drv)
+#else
+static int gpr_device_match(struct device *dev, struct device_driver *drv)
+#endif
 {
 	struct gpr_device *adev = to_gpr_device(dev);
-	const struct gpr_driver *adrv = to_gpr_driver(drv);
+	struct gpr_driver *adrv = to_gpr_driver(drv);
 	const struct gpr_device_id *id = adrv->id_table;
 
 	/* Attempt an OF style match first */
@@ -402,15 +402,14 @@ static void gpr_device_remove(struct device *dev)
 	struct gpr_device *adev = to_gpr_device(dev);
 	struct gpr_driver *adrv;
 	struct gpr *gpr = dev_get_drvdata(adev->dev.parent);
-	unsigned long flags;
 
 	if (dev->driver) {
 		adrv = to_gpr_driver(dev->driver);
 		if (adrv->remove)
 			adrv->remove(adev);
-		spin_lock_irqsave(&gpr->svcs_lock, flags);
+		spin_lock(&gpr->svcs_lock);
 		idr_remove(&gpr->svcs_idr, adev->svc_id);
-		spin_unlock_irqrestore(&gpr->svcs_lock, flags);
+		spin_unlock(&gpr->svcs_lock);
 	}
 
 	return;
@@ -418,7 +417,7 @@ static void gpr_device_remove(struct device *dev)
 
 static int gpr_uevent(const struct device *dev, struct kobj_uevent_env *env)
 {
-	const struct gpr_device *adev = to_gpr_device(dev);
+	struct gpr_device *adev = to_gpr_device(dev);
 	int ret;
 
 	ret = of_device_uevent_modalias(dev, env);
@@ -443,7 +442,6 @@ static int gpr_add_device(struct device *dev, struct device_node *np,
 	struct gpr *gpr = dev_get_drvdata(dev);
 	struct gpr_device *adev = NULL;
 	int ret;
-	unsigned long flags;
 
 	adev = kzalloc(sizeof(*adev), GFP_KERNEL);
 	if (!adev)
@@ -468,10 +466,10 @@ static int gpr_add_device(struct device *dev, struct device_node *np,
 	adev->dev.release = gpr_dev_release;
 	adev->dev.driver = NULL;
 
-	spin_lock_irqsave(&gpr->svcs_lock, flags);
+	spin_lock(&gpr->svcs_lock);
 	idr_alloc(&gpr->svcs_idr, adev, id->svc_id,
 		  id->svc_id + 1, GFP_ATOMIC);
-	spin_unlock_irqrestore(&gpr->svcs_lock, flags);
+	spin_unlock(&gpr->svcs_lock);
 
 	dev_info_ratelimited(dev, "Adding GPR dev: %s\n", dev_name(&adev->dev));
 
@@ -526,8 +524,9 @@ static int gpr_probe(struct rpmsg_device *rpdev)
 	int ret;
 
 	if (!audio_notifier_probe_status()) {
-		return dev_err_probe(dev, -EPROBE_DEFER,
-				     "Audio notifier not ready for GPR\n");
+		pr_err("%s: Audio notify probe not completed, defer audio gpr probe\n",
+			__func__);
+		return -EPROBE_DEFER;
 	}
 
 	gpr_priv = devm_kzalloc(dev, sizeof(*gpr_priv), GFP_KERNEL);
@@ -568,7 +567,7 @@ static int gpr_probe(struct rpmsg_device *rpdev)
 		GPR_DOMAIN_MODEM == gpr_priv->dest_domain_id) {
 		schedule_work(&gpr_priv->notifier_reg_work);
 	} else {
-		dev_err(dev, "%s: invalid dest_domain_id %s\n", __func__,
+		dev_err(dev, "%s: invalid dest_domain_id %d\n", __func__,
 		  gpr_priv->dest_domain_id);
 		return -EINVAL;
 	}
@@ -576,10 +575,6 @@ static int gpr_probe(struct rpmsg_device *rpdev)
 	gpr_priv->wsource = wakeup_source_register(gpr_priv->dev, "audio-gpr");
 	dev_info(dev, "%s: gpr-lite probe success\n",
 		__func__);
-
-#ifndef CONFIG_MSM_QDSP6_PDR
-	gpr_set_q6_state(GPR_SUBSYS_LOADED);
-#endif
 
 	return 0;
 }

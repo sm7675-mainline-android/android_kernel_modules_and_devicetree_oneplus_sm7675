@@ -1111,7 +1111,7 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 			}
 		}
 		dailink = msm_bengal_dai_links;
-	} 
+	}
 
 	else if (!strcmp(match->data, "stub_codec")) {
 		card = &snd_soc_card_stub_msm;

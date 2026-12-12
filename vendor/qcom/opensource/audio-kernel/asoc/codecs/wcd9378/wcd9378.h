@@ -1,9 +1,7 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
-/*
- * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+//
+/* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: GPL-2.0-only
  */
-
 #ifndef _WCD9378_H
 #define _WCD9378_H
 
@@ -120,4 +118,3 @@ static int wcd9378_codec_get_dev_num(struct snd_soc_component *component)
 }
 #endif /* CONFIG_SND_SOC_WCD9378 */
 #endif /* _WCD9378_H */
-

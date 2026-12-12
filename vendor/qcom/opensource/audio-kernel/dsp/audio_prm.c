@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/slab.h>
@@ -18,11 +18,12 @@
 #include <dsp/audio_prm.h>
 #include <dsp/spf-core.h>
 #include <dsp/audio_notifier.h>
+
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 #include "feedback/oplus_audio_kernel_fb.h"
-#endif
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
-#define TIMEOUT_MS 500
+#define TIMEOUT_MS 200
 #define MAX_RETRY_COUNT 3
 #define APM_READY_WAIT_DURATION 2
 #define GPR_SEND_PKT_APM_TIMEOUT_MS 0
@@ -91,6 +92,7 @@ static int audio_prm_callback(struct gpr_device *adev, void *data)
 #define PRM_ERROR_FB_COUNT    3
 #define PRM_ERROR_FB_LIMIT_MS 3000
 #endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+
 static int prm_gpr_send_pkt(struct gpr_pkt *pkt, wait_queue_head_t *wait)
 {
 	int ret = 0;
@@ -135,7 +137,7 @@ static int prm_gpr_send_pkt(struct gpr_pkt *pkt, wait_queue_head_t *wait)
 	if (wait) {
 		ret = wait_event_timeout(g_prm.wait,
 				(g_prm.resp_received),
-				msecs_to_jiffies(2 * TIMEOUT_MS));
+				msecs_to_jiffies(TIMEOUT_MS));
 		if (!ret) {
 			pr_err("%s: pkt send timeout\n", __func__);
 			ret = -ETIMEDOUT;

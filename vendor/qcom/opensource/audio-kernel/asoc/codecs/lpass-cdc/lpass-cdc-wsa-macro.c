@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/module.h>
@@ -16,7 +16,7 @@
 #include <sound/tlv.h>
 #include <soc/swr-common.h>
 #include <soc/swr-wcd.h>
-
+#include <linux/version.h>
 #include <asoc/msm-cdc-pinctrl.h>
 #include "lpass-cdc.h"
 #include "lpass-cdc-comp.h"
@@ -36,6 +36,8 @@
 		SNDRV_PCM_FMTBIT_S24_LE |\
 		SNDRV_PCM_FMTBIT_S24_3LE | SNDRV_PCM_FMTBIT_S32_LE)
 
+#define LPASS_CDC_WSA_MACRO_VI_FEEDBACK_RATES (SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |\
+			SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_96000)
 #define LPASS_CDC_WSA_MACRO_ECHO_RATES (SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |\
 			SNDRV_PCM_RATE_48000)
 #define LPASS_CDC_WSA_MACRO_ECHO_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
@@ -44,6 +46,7 @@
 
 #define LPASS_CDC_WSA_MACRO_CPS_RATES (48000)
 #define LPASS_CDC_WSA_MACRO_CPS_FORMATS (SNDRV_PCM_FMTBIT_S32_LE)
+#define LPASS_CDC_WSA_MACRO_VI_DEC_ENABLE_DELAY_MS  5
 
 #define NUM_INTERPOLATORS 2
 
@@ -191,9 +194,15 @@ static int lpass_cdc_wsa_macro_core_vote(void *handle, bool enable);
 static int lpass_cdc_wsa_macro_hw_params(struct snd_pcm_substream *substream,
 			       struct snd_pcm_hw_params *params,
 			       struct snd_soc_dai *dai);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static int lpass_cdc_wsa_macro_get_channel_map(const struct snd_soc_dai *dai,
 				unsigned int *tx_num, unsigned int *tx_slot,
 				unsigned int *rx_num, unsigned int *rx_slot);
+#else
+static int lpass_cdc_wsa_macro_get_channel_map(struct snd_soc_dai *dai,
+				unsigned int *tx_num, unsigned int *tx_slot,
+				unsigned int *rx_num, unsigned int *rx_slot);
+#endif
 static int lpass_cdc_wsa_macro_mute_stream(struct snd_soc_dai *dai, int mute, int stream);
 
 #define LPASS_CDC_WSA_MACRO_VTH_TO_REG(vth) ((vth) == 0 ? 255 : (vth))
@@ -201,7 +210,7 @@ static int lpass_cdc_wsa_macro_mute_stream(struct snd_soc_dai *dai, int mute, in
 struct lpass_cdc_wsa_macro_swr_ctrl_data {
 	struct platform_device *wsa_swr_pdev;
 };
-static int lpass_cdc_wsa_macro_enable_vi_decimator(struct snd_soc_component *component);
+static void lpass_cdc_wsa_macro_enable_vi_decimator(struct work_struct *work);
 
 #define LPASS_CDC_WSA_MACRO_SET_VOLUME_TLV(xname, xreg, xmin, xmax, tlv_array) \
 {	.iface  = SNDRV_CTL_ELEM_IFACE_MIXER, .name = (xname), \
@@ -236,9 +245,15 @@ enum {
 	LPASS_CDC_WSA_MACRO_AIF_VI,
 	LPASS_CDC_WSA_MACRO_AIF_ECHO,
 	LPASS_CDC_WSA_MACRO_AIF_CPS,
+	LPASS_CDC_WSA_MACRO_AIF4_PB,
+	LPASS_CDC_WSA_MACRO_AIF_PCM_PB,
 	LPASS_CDC_WSA_MACRO_MAX_DAIS,
 };
 
+struct wsa_vi_dec_enable_work {
+	struct lpass_cdc_wsa_macro_priv *wsa_priv;
+	struct delayed_work dwork;
+};
 
 #define LPASS_CDC_WSA_MACRO_CHILD_DEVICES_MAX 3
 
@@ -274,6 +289,7 @@ struct lpass_cdc_wsa_macro_priv {
 	int ec_hq[LPASS_CDC_WSA_MACRO_RX1 + 1];
 	u16 prim_int_users[LPASS_CDC_WSA_MACRO_RX1 + 1];
 	u16 wsa_mclk_users;
+	struct wsa_vi_dec_enable_work wsa_vi_dec_enable_work;
 	u16 swr_clk_users;
 	bool dapm_mclk_enable;
 	bool reset_swr;
@@ -325,24 +341,13 @@ struct lpass_cdc_wsa_macro_priv {
 static struct snd_soc_dai_driver lpass_cdc_wsa_macro_dai[];
 static const DECLARE_TLV_DB_SCALE(digital_gain, 0, 1, 0);
 
-/* for Version 2P6 */
-static const char *const rx_text_v2p6[] = {
+static const char *const rx_text[] = {
 	"ZERO", "RX0", "RX1", "RX_MIX0", "RX_MIX1", "RX4",
 	"RX5", "RX6", "RX7", "RX8", "DEC0", "DEC1"
 };
 
-static const char *const rx_mix_text_v2p6[] = {
+static const char *const rx_mix_text[] = {
 	"ZERO", "RX0", "RX1", "RX_MIX0", "RX_MIX1", "RX4", "RX5", "RX6", "RX7", "RX8"
-};
-
-/* for Version 2P5 */
-static const char *const rx_text_v2p5[] = {
-	"ZERO", "RX0", "RX1", "RX_MIX0", "RX_MIX1", "RX4",
-	"RX5", "DEC0", "DEC1"
-};
-
-static const char *const rx_mix_text_v2p5[] = {
-	"ZERO", "RX0", "RX1", "RX_MIX0", "RX_MIX1", "RX4", "RX5"
 };
 
 static const char *const rx_mix_ec_text[] = {
@@ -350,7 +355,8 @@ static const char *const rx_mix_ec_text[] = {
 };
 
 static const char *const rx_mux_text[] = {
-	"ZERO", "AIF1_PB", "AIF_MIX1_PB"
+	"ZERO", "AIF1_PB", "AIF_MIX1_PB", "INVALID1", "INVALID2", "INVALID3",
+	"AIF4_PB", "AIF_PCM_PB"
 };
 
 static const char *const rx_sidetone_mix_text[] = {
@@ -381,127 +387,68 @@ static SOC_ENUM_SINGLE_EXT_DECL(lpass_cdc_wsa_macro_comp_mode_enum,
 			lpass_cdc_wsa_macro_comp_mode_text);
 
 /* RX INT0 */
+static const struct soc_enum rx0_prim_inp0_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0,
+		0, 12, rx_text);
+
+static const struct soc_enum rx0_prim_inp1_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0,
+		3, 12, rx_text);
+
+static const struct soc_enum rx0_prim_inp2_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG1,
+		3, 12, rx_text);
+
+static const struct soc_enum rx0_mix_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG1,
+		0, 10, rx_mix_text);
+
 static const struct soc_enum rx0_sidetone_mix_enum =
 	SOC_ENUM_SINGLE(SND_SOC_NOPM, 0, 2, rx_sidetone_mix_text);
 
-/* for Version 2P5 */
-static const struct soc_enum rx0_prim_inp0_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0,
-		0, 9, rx_text_v2p5);
+static const struct snd_kcontrol_new rx0_prim_inp0_mux =
+	SOC_DAPM_ENUM("WSA_RX0 INP0 Mux", rx0_prim_inp0_chain_enum);
 
-static const struct soc_enum rx0_prim_inp1_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0,
-		3, 9, rx_text_v2p5);
+static const struct snd_kcontrol_new rx0_prim_inp1_mux =
+	SOC_DAPM_ENUM("WSA_RX0 INP1 Mux", rx0_prim_inp1_chain_enum);
 
-static const struct soc_enum rx0_prim_inp2_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG1,
-		3, 9, rx_text_v2p5);
+static const struct snd_kcontrol_new rx0_prim_inp2_mux =
+	SOC_DAPM_ENUM("WSA_RX0 INP2 Mux", rx0_prim_inp2_chain_enum);
 
-static const struct soc_enum rx0_mix_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG1,
-		0, 7, rx_mix_text_v2p5);
-
-static const struct snd_kcontrol_new rx0_prim_inp0_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX0 INP0 Mux", rx0_prim_inp0_chain_enum_v2p5);
-
-static const struct snd_kcontrol_new rx0_prim_inp1_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX0 INP1 Mux", rx0_prim_inp1_chain_enum_v2p5);
-
-static const struct snd_kcontrol_new rx0_prim_inp2_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX0 INP2 Mux", rx0_prim_inp2_chain_enum_v2p5);
-
-static const struct snd_kcontrol_new rx0_mix_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX0 MIX Mux", rx0_mix_chain_enum_v2p5);
-
-static const struct soc_enum rx1_prim_inp0_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG0,
-		0, 9, rx_text_v2p5);
-
-static const struct soc_enum rx1_prim_inp1_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG0,
-		3, 9, rx_text_v2p5);
-
-static const struct soc_enum rx1_prim_inp2_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG1,
-		3, 9, rx_text_v2p5);
-
-static const struct soc_enum rx1_mix_chain_enum_v2p5 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG1,
-		0, 7, rx_mix_text_v2p5);
-
-static const struct snd_kcontrol_new rx1_prim_inp0_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX1 INP0 Mux", rx1_prim_inp0_chain_enum_v2p5);
-
-static const struct snd_kcontrol_new rx1_prim_inp1_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX1 INP1 Mux", rx1_prim_inp1_chain_enum_v2p5);
-
-static const struct snd_kcontrol_new rx1_prim_inp2_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX1 INP2 Mux", rx1_prim_inp2_chain_enum_v2p5);
-
-static const struct snd_kcontrol_new rx1_mix_mux_v2p5 =
-	SOC_DAPM_ENUM("WSA_RX1 MIX Mux", rx1_mix_chain_enum_v2p5);
-/* End of Version 2P5 */
-
-/* for Version 2P6 */
-static const struct soc_enum rx0_prim_inp0_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0,
-		0, 12, rx_text_v2p6);
-
-static const struct soc_enum rx0_prim_inp1_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0,
-		3, 12, rx_text_v2p6);
-
-static const struct soc_enum rx0_prim_inp2_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG1,
-		3, 12, rx_text_v2p6);
-
-static const struct soc_enum rx0_mix_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG1,
-		0, 10, rx_mix_text_v2p6);
-
-static const struct snd_kcontrol_new rx0_prim_inp0_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX0 INP0 Mux", rx0_prim_inp0_chain_enum_v2p6);
-
-static const struct snd_kcontrol_new rx0_prim_inp1_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX0 INP1 Mux", rx0_prim_inp1_chain_enum_v2p6);
-
-static const struct snd_kcontrol_new rx0_prim_inp2_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX0 INP2 Mux", rx0_prim_inp2_chain_enum_v2p6);
-
-static const struct snd_kcontrol_new rx0_mix_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX0 MIX Mux", rx0_mix_chain_enum_v2p6);
-
-static const struct soc_enum rx1_prim_inp0_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG0,
-		0, 12, rx_text_v2p6);
-
-static const struct soc_enum rx1_prim_inp1_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG0,
-		3, 12, rx_text_v2p6);
-
-static const struct soc_enum rx1_prim_inp2_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG1,
-		3, 12, rx_text_v2p6);
-
-static const struct soc_enum rx1_mix_chain_enum_v2p6 =
-	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG1,
-		0, 10, rx_mix_text_v2p6);
-
-static const struct snd_kcontrol_new rx1_prim_inp0_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX1 INP0 Mux", rx1_prim_inp0_chain_enum_v2p6);
-
-static const struct snd_kcontrol_new rx1_prim_inp1_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX1 INP1 Mux", rx1_prim_inp1_chain_enum_v2p6);
-
-static const struct snd_kcontrol_new rx1_prim_inp2_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX1 INP2 Mux", rx1_prim_inp2_chain_enum_v2p6);
-
-static const struct snd_kcontrol_new rx1_mix_mux_v2p6 =
-	SOC_DAPM_ENUM("WSA_RX1 MIX Mux", rx1_mix_chain_enum_v2p6);
-/* End of Version 2P6 */
+static const struct snd_kcontrol_new rx0_mix_mux =
+	SOC_DAPM_ENUM("WSA_RX0 MIX Mux", rx0_mix_chain_enum);
 
 static const struct snd_kcontrol_new rx0_sidetone_mix_mux =
 	SOC_DAPM_ENUM("WSA_RX0 SIDETONE MIX Mux", rx0_sidetone_mix_enum);
+
+/* RX INT1 */
+static const struct soc_enum rx1_prim_inp0_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG0,
+		0, 12, rx_text);
+
+static const struct soc_enum rx1_prim_inp1_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG0,
+		3, 12, rx_text);
+
+static const struct soc_enum rx1_prim_inp2_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG1,
+		3, 12, rx_text);
+
+static const struct soc_enum rx1_mix_chain_enum =
+	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_INT1_CFG1,
+		0, 10, rx_mix_text);
+
+static const struct snd_kcontrol_new rx1_prim_inp0_mux =
+	SOC_DAPM_ENUM("WSA_RX1 INP0 Mux", rx1_prim_inp0_chain_enum);
+
+static const struct snd_kcontrol_new rx1_prim_inp1_mux =
+	SOC_DAPM_ENUM("WSA_RX1 INP1 Mux", rx1_prim_inp1_chain_enum);
+
+static const struct snd_kcontrol_new rx1_prim_inp2_mux =
+	SOC_DAPM_ENUM("WSA_RX1 INP2 Mux", rx1_prim_inp2_chain_enum);
+
+static const struct snd_kcontrol_new rx1_mix_mux =
+	SOC_DAPM_ENUM("WSA_RX1 MIX Mux", rx1_mix_chain_enum);
 
 static const struct soc_enum rx_mix_ec0_enum =
 	SOC_ENUM_SINGLE(LPASS_CDC_WSA_RX_INP_MUX_RX_MIX_CFG0,
@@ -557,9 +504,9 @@ static struct snd_soc_dai_driver lpass_cdc_wsa_macro_dai[] = {
 		.id = LPASS_CDC_WSA_MACRO_AIF_VI,
 		.capture = {
 			.stream_name = "WSA_AIF_VI Capture",
-			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_48000,
+			.rates = LPASS_CDC_WSA_MACRO_VI_FEEDBACK_RATES,
 			.formats = LPASS_CDC_WSA_MACRO_RX_FORMATS,
-			.rate_max = 48000,
+			.rate_max = 96000,
 			.rate_min = 8000,
 			.channels_min = 1,
 			.channels_max = 4,
@@ -591,6 +538,34 @@ static struct snd_soc_dai_driver lpass_cdc_wsa_macro_dai[] = {
 			.rate_min = 48000,
 			.channels_min = 1,
 			.channels_max = 2,
+		},
+		.ops = &lpass_cdc_wsa_macro_dai_ops,
+	},
+	{
+		.name = "wsa_macro_rx4",
+		.id = LPASS_CDC_WSA_MACRO_AIF4_PB,
+		.playback = {
+				.stream_name = "WSA AIF4 Playback",
+				.rates = LPASS_CDC_WSA_MACRO_RX_RATES,
+				.formats = LPASS_CDC_WSA_MACRO_RX_FORMATS,
+				.rate_max = 192000,
+				.rate_min = 8000,
+				.channels_min = 1,
+				.channels_max = 2,
+		},
+		.ops = &lpass_cdc_wsa_macro_dai_ops,
+	},
+	{
+		.name = "wsa_macro_rx_pcm",
+		.id = LPASS_CDC_WSA_MACRO_AIF_PCM_PB,
+		.playback = {
+				.stream_name = "WSA AIF PCM Playback",
+				.rates = LPASS_CDC_WSA_MACRO_RX_RATES,
+				.formats = LPASS_CDC_WSA_MACRO_RX_FORMATS,
+				.rate_max = 192000,
+				.rate_min = 8000,
+				.channels_min = 1,
+				.channels_max = 4,
 		},
 		.ops = &lpass_cdc_wsa_macro_dai_ops,
 	},
@@ -878,9 +853,15 @@ static int lpass_cdc_wsa_macro_hw_params(struct snd_pcm_substream *substream,
 	return 0;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static int lpass_cdc_wsa_macro_get_channel_map(const struct snd_soc_dai *dai,
 				unsigned int *tx_num, unsigned int *tx_slot,
 				unsigned int *rx_num, unsigned int *rx_slot)
+#else
+static int lpass_cdc_wsa_macro_get_channel_map(struct snd_soc_dai *dai,
+				unsigned int *tx_num, unsigned int *tx_slot,
+				unsigned int *rx_num, unsigned int *rx_slot)
+#endif
 {
 	struct snd_soc_component *component = dai->component;
 	struct device *wsa_dev = NULL;
@@ -912,6 +893,10 @@ static int lpass_cdc_wsa_macro_get_channel_map(const struct snd_soc_dai *dai,
 		*tx_slot = wsa_priv->active_ch_mask[dai->id];
 		*tx_num = wsa_priv->active_ch_cnt[dai->id];
 		break;
+	case LPASS_CDC_WSA_MACRO_AIF4_PB:
+		*rx_slot = 0x1;
+		*rx_num = 0x01;
+		break;
 	case LPASS_CDC_WSA_MACRO_AIF1_PB:
 	case LPASS_CDC_WSA_MACRO_AIF_MIX1_PB:
 		for_each_set_bit(temp, &wsa_priv->active_ch_mask[dai->id],
@@ -939,10 +924,17 @@ static int lpass_cdc_wsa_macro_get_channel_map(const struct snd_soc_dai *dai,
 		*tx_slot = mask;
 		*tx_num = cnt;
 		break;
+	case LPASS_CDC_WSA_MACRO_AIF_PCM_PB:
+		*rx_slot = wsa_priv->active_ch_mask[dai->id];
+		*rx_num = wsa_priv->active_ch_cnt[dai->id];
+		break;
 	default:
 		dev_err_ratelimited(wsa_dev, "%s: Invalid AIF\n", __func__);
 		break;
 	}
+	dev_dbg(wsa_priv->dev,
+			"%s: dai->id:%d, rx_mask:%d, rx_ch_cnt:%d, tx_mask:%d, tx_ch_cnt:%d\n",
+			__func__, dai->id, *rx_slot, *rx_num, *tx_slot, *tx_num);
 	return 0;
 }
 
@@ -984,7 +976,9 @@ static int lpass_cdc_wsa_macro_mute_stream(struct snd_soc_dai *dai, int mute, in
 	case LPASS_CDC_WSA_MACRO_AIF_MIX1_PB:
 		lpass_cdc_wsa_pa_on(wsa_dev, adie_lb);
 		lpass_cdc_wsa_unmute_interpolator(dai);
-		lpass_cdc_wsa_macro_enable_vi_decimator(component);
+		queue_delayed_work(system_freezable_wq,
+			&wsa_priv->wsa_vi_dec_enable_work.dwork,
+			msecs_to_jiffies(LPASS_CDC_WSA_MACRO_VI_DEC_ENABLE_DELAY_MS));
 		break;
 	default:
 		break;
@@ -1168,23 +1162,37 @@ static int lpass_cdc_wsa_macro_event_handler(struct snd_soc_component *component
 	return 0;
 }
 
-static int lpass_cdc_wsa_macro_enable_vi_decimator(struct snd_soc_component *component)
+static void lpass_cdc_wsa_macro_enable_vi_decimator(struct work_struct *work)
 {
+	struct delayed_work *unmute_delayed_work = NULL;
+	struct wsa_vi_dec_enable_work *wsa_vi_dec_enable_work = NULL;
+	struct snd_soc_component *component = NULL;
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
 	u8 val = 0x0;
 
-	if (!lpass_cdc_wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__))
-		return -EINVAL;
+	unmute_delayed_work = to_delayed_work(work);
+	wsa_vi_dec_enable_work = container_of(unmute_delayed_work,
+			struct wsa_vi_dec_enable_work, dwork);
+	wsa_priv = wsa_vi_dec_enable_work->wsa_priv;
+	component = wsa_priv->component;
+
+	lpass_cdc_wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__);
 
 	usleep_range(5000, 5500);
 	dev_dbg(wsa_dev, "%s: wsa_priv->pcm_rate_vi %d\n", __func__, wsa_priv->pcm_rate_vi);
 	switch (wsa_priv->pcm_rate_vi) {
+	case 96000:
+		val = 0x05;
+		break;
 	case 48000:
 		val = 0x04;
 		break;
-	case 24000:
-		val = 0x02;
+	case 32000:
+		val = 0x03;
+		break;
+	case 16000:
+		val = 0x01;
 		break;
 	case 8000:
 	default:
@@ -1254,7 +1262,6 @@ static int lpass_cdc_wsa_macro_enable_vi_decimator(struct snd_soc_component *com
 			LPASS_CDC_WSA_TX3_SPKR_PROT_PATH_CTL,
 			0x20, 0x00);
 	}
-	return 0;
 }
 
 static int lpass_cdc_wsa_macro_disable_vi_feedback(struct snd_soc_dapm_widget *w,
@@ -1718,14 +1725,6 @@ static bool lpass_cdc_wsa_macro_adie_lb(struct snd_soc_component *component,
 	u16 int_mux_cfg0 = 0, int_mux_cfg1 = 0;
 	u8 int_mux_cfg0_val = 0, int_mux_cfg1_val = 0;
 	u8 int_n_inp0 = 0, int_n_inp1 = 0, int_n_inp2 = 0;
-	int int_1_rx = INTn_1_INP_SEL_DEC0;
-	int int_2_rx = INTn_1_INP_SEL_DEC1;
-	u32 version;
-	struct device *wsa_dev = NULL;
-	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
-
-	if (!lpass_cdc_wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__))
-		return -EINVAL;
 
 	int_mux_cfg0 = LPASS_CDC_WSA_RX_INP_MUX_RX_INT0_CFG0 + interp_idx * 8;
 	int_mux_cfg1 = int_mux_cfg0 + 4;
@@ -1733,29 +1732,18 @@ static bool lpass_cdc_wsa_macro_adie_lb(struct snd_soc_component *component,
 	int_mux_cfg1_val = snd_soc_component_read(component, int_mux_cfg1);
 
 	int_n_inp0 = int_mux_cfg0_val & 0x0F;
-
-	version = lpass_cdc_get_version(wsa_dev);
-
-	/* For Lpass version <= 2.5 the config mux didnot have rx6,rx7,rx8.
-	 * So decrease by 3 will select the correct index.
-	 */
-	if (version <= LPASS_CDC_VERSION_2_5) {
-		int_1_rx = int_1_rx - 3;
-		int_2_rx = int_2_rx - 3;
-	}
-
-	if (int_n_inp0 == int_1_rx ||
-		int_n_inp0 == int_2_rx)
+	if (int_n_inp0 == INTn_1_INP_SEL_DEC0 ||
+		int_n_inp0 == INTn_1_INP_SEL_DEC1)
 		return true;
 
 	int_n_inp1 = int_mux_cfg0_val >> 4;
-	if (int_n_inp1 == int_1_rx ||
-		int_n_inp1 == int_2_rx)
+	if (int_n_inp1 == INTn_1_INP_SEL_DEC0 ||
+		int_n_inp1 == INTn_1_INP_SEL_DEC1)
 		return true;
 
 	int_n_inp2 = int_mux_cfg1_val >> 4;
-	if (int_n_inp2 == int_1_rx ||
-		int_n_inp2 == int_2_rx)
+	if (int_n_inp2 == INTn_1_INP_SEL_DEC0 ||
+		int_n_inp2 == INTn_1_INP_SEL_DEC1)
 		return true;
 
 	return false;
@@ -2248,7 +2236,7 @@ static int lpass_cdc_wsa_macro_get_ec_hq(struct snd_kcontrol *kcontrol,
 
 	struct snd_soc_component *component =
 				snd_soc_kcontrol_component(kcontrol);
-	int ec_tx = ((struct soc_multi_mixer_control *)
+	int ec_tx = ((struct soc_mixer_control *)
 		    kcontrol->private_value)->shift;
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
@@ -2265,7 +2253,7 @@ static int lpass_cdc_wsa_macro_set_ec_hq(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *component =
 				snd_soc_kcontrol_component(kcontrol);
-	int ec_tx = ((struct soc_multi_mixer_control *)
+	int ec_tx = ((struct soc_mixer_control *)
 		    kcontrol->private_value)->shift;
 	int value = ucontrol->value.integer.value[0];
 	struct device *wsa_dev = NULL;
@@ -2289,7 +2277,7 @@ static int lpass_cdc_wsa_macro_get_rx_mute_status(struct snd_kcontrol *kcontrol,
 				snd_soc_kcontrol_component(kcontrol);
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
-	int wsa_rx_shift = ((struct soc_multi_mixer_control *)
+	int wsa_rx_shift = ((struct soc_mixer_control *)
 		       kcontrol->private_value)->shift;
 
 	if (!lpass_cdc_wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__))
@@ -2308,7 +2296,7 @@ static int lpass_cdc_wsa_macro_set_rx_mute_status(struct snd_kcontrol *kcontrol,
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
 	int value = ucontrol->value.integer.value[0];
-	int wsa_rx_shift = ((struct soc_multi_mixer_control *)
+	int wsa_rx_shift = ((struct soc_mixer_control *)
 			kcontrol->private_value)->shift;
 	int ret = 0;
 
@@ -2412,7 +2400,7 @@ static int lpass_cdc_wsa_macro_get_compander(struct snd_kcontrol *kcontrol,
 
 	struct snd_soc_component *component =
 				snd_soc_kcontrol_component(kcontrol);
-	int comp = ((struct soc_multi_mixer_control *)
+	int comp = ((struct soc_mixer_control *)
 		    kcontrol->private_value)->shift;
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
@@ -2429,7 +2417,7 @@ static int lpass_cdc_wsa_macro_set_compander(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *component =
 				snd_soc_kcontrol_component(kcontrol);
-	int comp = ((struct soc_multi_mixer_control *)
+	int comp = ((struct soc_mixer_control *)
 		    kcontrol->private_value)->shift;
 	int value = ucontrol->value.integer.value[0];
 	struct device *wsa_dev = NULL;
@@ -2619,7 +2607,7 @@ static int lpass_cdc_wsa_macro_rx_mux_put(struct snd_kcontrol *kcontrol,
 	bit_input = widget->shift;
 
 	dev_dbg(wsa_dev,
-		"%s: mux input: %d, mux output: %d, bit: %d\n",
+		"%s: mux input(aif): %d, mux output: %d, bit: %d\n",
 		__func__, rx_port_value, widget->shift, bit_input);
 
 	switch (rx_port_value) {
@@ -2632,6 +2620,7 @@ static int lpass_cdc_wsa_macro_rx_mux_put(struct snd_kcontrol *kcontrol,
 		break;
 	case 1:
 	case 2:
+	case LPASS_CDC_WSA_MACRO_AIF_PCM_PB:
 		set_bit(bit_input,
 			&wsa_priv->active_ch_mask[rx_port_value]);
 		wsa_priv->active_ch_cnt[rx_port_value]++;
@@ -2694,7 +2683,7 @@ static int lpass_cdc_wsa_macro_soft_clip_enable_get(struct snd_kcontrol *kcontro
 			snd_soc_kcontrol_component(kcontrol);
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
-	int path = ((struct soc_multi_mixer_control *)
+	int path = ((struct soc_mixer_control *)
 		    kcontrol->private_value)->shift;
 
 	if (!lpass_cdc_wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__))
@@ -2715,7 +2704,7 @@ static int lpass_cdc_wsa_macro_soft_clip_enable_put(struct snd_kcontrol *kcontro
 			snd_soc_kcontrol_component(kcontrol);
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
-	int path = ((struct soc_multi_mixer_control *)
+	int path = ((struct soc_mixer_control *)
 		    kcontrol->private_value)->shift;
 
 	if (!lpass_cdc_wsa_macro_get_data(component, &wsa_dev, &wsa_priv, __func__))
@@ -2836,6 +2825,13 @@ static const struct snd_kcontrol_new rx_mux[LPASS_CDC_WSA_MACRO_RX_MAX] = {
 			lpass_cdc_wsa_macro_rx_mux_get, lpass_cdc_wsa_macro_rx_mux_put),
 };
 
+static const struct snd_kcontrol_new rx_pcm_mux[] = {
+	SOC_DAPM_ENUM_EXT("WSA PCM CH1 Mux", rx_mux_enum,
+			  lpass_cdc_wsa_macro_rx_mux_get, lpass_cdc_wsa_macro_rx_mux_put),
+	SOC_DAPM_ENUM_EXT("WSA PCM CH2 Mux", rx_mux_enum,
+			  lpass_cdc_wsa_macro_rx_mux_get, lpass_cdc_wsa_macro_rx_mux_put),
+};
+
 static int lpass_cdc_wsa_macro_vi_feed_mixer_get(struct snd_kcontrol *kcontrol,
 				   struct snd_ctl_elem_value *ucontrol)
 {
@@ -2843,8 +2839,8 @@ static int lpass_cdc_wsa_macro_vi_feed_mixer_get(struct snd_kcontrol *kcontrol,
 		snd_soc_dapm_kcontrol_widget(kcontrol);
 	struct snd_soc_component *component =
 				snd_soc_dapm_to_component(widget->dapm);
-	struct soc_multi_mixer_control *mixer =
-		((struct soc_multi_mixer_control *)kcontrol->private_value);
+	struct soc_mixer_control *mixer =
+		((struct soc_mixer_control *)kcontrol->private_value);
 	u32 dai_id = widget->shift;
 	u32 spk_tx_id = mixer->shift;
 	struct device *wsa_dev = NULL;
@@ -2868,8 +2864,8 @@ static int lpass_cdc_wsa_macro_vi_feed_mixer_put(struct snd_kcontrol *kcontrol,
 		snd_soc_dapm_kcontrol_widget(kcontrol);
 	struct snd_soc_component *component =
 				snd_soc_dapm_to_component(widget->dapm);
-	struct soc_multi_mixer_control *mixer =
-		((struct soc_multi_mixer_control *)kcontrol->private_value);
+	struct soc_mixer_control *mixer =
+		((struct soc_mixer_control *)kcontrol->private_value);
 	u32 spk_tx_id = mixer->shift;
 	u32 enable = ucontrol->value.integer.value[0];
 	struct device *wsa_dev = NULL;
@@ -2932,8 +2928,8 @@ static int lpass_cdc_wsa_macro_cps_feed_mixer_get(struct snd_kcontrol *kcontrol,
 		snd_soc_dapm_kcontrol_widget(kcontrol);
 	struct snd_soc_component *component =
 				snd_soc_dapm_to_component(widget->dapm);
-	struct soc_multi_mixer_control *mixer =
-		((struct soc_multi_mixer_control *)kcontrol->private_value);
+	struct soc_mixer_control *mixer =
+		((struct soc_mixer_control *)kcontrol->private_value);
 	u32 dai_id = widget->shift;
 	u32 spk_tx_id = mixer->shift;
 	struct device *wsa_dev = NULL;
@@ -2957,8 +2953,8 @@ static int lpass_cdc_wsa_macro_cps_feed_mixer_put(struct snd_kcontrol *kcontrol,
 		snd_soc_dapm_kcontrol_widget(kcontrol);
 	struct snd_soc_component *component =
 				snd_soc_dapm_to_component(widget->dapm);
-	struct soc_multi_mixer_control *mixer =
-		((struct soc_multi_mixer_control *)kcontrol->private_value);
+	struct soc_mixer_control *mixer =
+		((struct soc_mixer_control *)kcontrol->private_value);
 	u32 dai_id = widget->shift;
 	u32 spk_tx_id = mixer->shift;
 	u32 enable = ucontrol->value.integer.value[0];
@@ -3013,61 +3009,6 @@ static const struct snd_kcontrol_new aif_cps_mixer[] = {
 			lpass_cdc_wsa_macro_cps_feed_mixer_put),
 };
 
-static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets_v2p6[] = {
-
-	SND_SOC_DAPM_MUX_E("WSA_RX0 INP0", SND_SOC_NOPM, 0, 0,
-		&rx0_prim_inp0_mux_v2p6, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX0 INP1", SND_SOC_NOPM, 0, 0,
-		&rx0_prim_inp1_mux_v2p6, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX0 INP2", SND_SOC_NOPM, 0, 0,
-		&rx0_prim_inp2_mux_v2p6, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX0 MIX INP", SND_SOC_NOPM,
-		0, 0, &rx0_mix_mux_v2p6, lpass_cdc_wsa_macro_enable_mix_path,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 INP0", SND_SOC_NOPM, 0, 0,
-		&rx1_prim_inp0_mux_v2p6, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 INP1", SND_SOC_NOPM, 0, 0,
-		&rx1_prim_inp1_mux_v2p6, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 INP2", SND_SOC_NOPM, 0, 0,
-		&rx1_prim_inp2_mux_v2p6, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 MIX INP", SND_SOC_NOPM,
-		0, 0, &rx1_mix_mux_v2p6, lpass_cdc_wsa_macro_enable_mix_path,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-};
-
-static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets_v2p5[] = {
-	SND_SOC_DAPM_MUX_E("WSA_RX0 INP0", SND_SOC_NOPM, 0, 0,
-		&rx0_prim_inp0_mux_v2p5, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX0 INP1", SND_SOC_NOPM, 0, 0,
-		&rx0_prim_inp1_mux_v2p5, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX0 INP2", SND_SOC_NOPM, 0, 0,
-		&rx0_prim_inp2_mux_v2p5, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX0 MIX INP", SND_SOC_NOPM,
-		0, 0, &rx0_mix_mux_v2p5, lpass_cdc_wsa_macro_enable_mix_path,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 INP0", SND_SOC_NOPM, 0, 0,
-		&rx1_prim_inp0_mux_v2p5, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 INP1", SND_SOC_NOPM, 0, 0,
-		&rx1_prim_inp1_mux_v2p5, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 INP2", SND_SOC_NOPM, 0, 0,
-		&rx1_prim_inp2_mux_v2p5, lpass_cdc_wsa_macro_enable_swr,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_MUX_E("WSA_RX1 MIX INP", SND_SOC_NOPM,
-		0, 0, &rx1_mix_mux_v2p5, lpass_cdc_wsa_macro_enable_mix_path,
-		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-};
-
 static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_AIF_IN("WSA AIF1 PB", "WSA_AIF1 Playback", 0,
 		SND_SOC_NOPM, 0, 0),
@@ -3086,6 +3027,12 @@ static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_AIF_OUT("WSA AIF_CPS", "WSA_AIF_CPS Capture", 0,
 		SND_SOC_NOPM, 0, 0),
 
+	SND_SOC_DAPM_AIF_IN("WSA AIF4 PB", "WSA AIF4 Playback", 0,
+		SND_SOC_NOPM, 0, 0),
+
+	SND_SOC_DAPM_AIF_IN("WSA AIF PCM PB", "WSA AIF PCM Playback", 0,
+		SND_SOC_NOPM, 0, 0),
+
 	SND_SOC_DAPM_MIXER("WSA_AIF_VI Mixer", SND_SOC_NOPM, LPASS_CDC_WSA_MACRO_AIF_VI,
 		0, aif_vi_mixer, ARRAY_SIZE(aif_vi_mixer)),
 	SND_SOC_DAPM_MIXER("WSA_AIF_CPS Mixer", SND_SOC_NOPM, LPASS_CDC_WSA_MACRO_AIF_CPS,
@@ -3098,6 +3045,11 @@ static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets[] = {
 			LPASS_CDC_WSA_MACRO_EC1_MUX, 0,
 			&rx_mix_ec1_mux, lpass_cdc_wsa_macro_enable_echo,
 			SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+
+	SND_SOC_DAPM_MUX("WSA PCM CH1 MUX", SND_SOC_NOPM, LPASS_CDC_WSA_MACRO_RX0, 0,
+				&rx_pcm_mux[LPASS_CDC_WSA_MACRO_RX0]),
+	SND_SOC_DAPM_MUX("WSA PCM CH2 MUX", SND_SOC_NOPM, LPASS_CDC_WSA_MACRO_RX1, 0,
+				&rx_pcm_mux[LPASS_CDC_WSA_MACRO_RX1]),
 
 	SND_SOC_DAPM_MUX("WSA RX0 MUX", SND_SOC_NOPM, LPASS_CDC_WSA_MACRO_RX0, 0,
 				&rx_mux[LPASS_CDC_WSA_MACRO_RX0]),
@@ -3119,6 +3071,30 @@ static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets[] = {
 	SND_SOC_DAPM_MIXER("WSA RX4", SND_SOC_NOPM, 0, 0, NULL, 0),
 	SND_SOC_DAPM_MIXER("WSA RX5", SND_SOC_NOPM, 0, 0, NULL, 0),
 
+	SND_SOC_DAPM_MUX_E("WSA_RX0 INP0", SND_SOC_NOPM, 0, 0,
+		&rx0_prim_inp0_mux, lpass_cdc_wsa_macro_enable_swr,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX0 INP1", SND_SOC_NOPM, 0, 0,
+		&rx0_prim_inp1_mux, lpass_cdc_wsa_macro_enable_swr,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX0 INP2", SND_SOC_NOPM, 0, 0,
+		&rx0_prim_inp2_mux, lpass_cdc_wsa_macro_enable_swr,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX0 MIX INP", SND_SOC_NOPM,
+		0, 0, &rx0_mix_mux, lpass_cdc_wsa_macro_enable_mix_path,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX1 INP0", SND_SOC_NOPM, 0, 0,
+		&rx1_prim_inp0_mux, lpass_cdc_wsa_macro_enable_swr,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX1 INP1", SND_SOC_NOPM, 0, 0,
+		&rx1_prim_inp1_mux, lpass_cdc_wsa_macro_enable_swr,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX1 INP2", SND_SOC_NOPM, 0, 0,
+		&rx1_prim_inp2_mux, lpass_cdc_wsa_macro_enable_swr,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX_E("WSA_RX1 MIX INP", SND_SOC_NOPM,
+		0, 0, &rx1_mix_mux, lpass_cdc_wsa_macro_enable_mix_path,
+		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_PGA_E("WSA_RX INT0 MIX", SND_SOC_NOPM,
 			0, 0, NULL, 0, lpass_cdc_wsa_macro_enable_main_path,
 			SND_SOC_DAPM_PRE_PMU),
@@ -3172,6 +3148,7 @@ static const struct snd_soc_dapm_widget lpass_cdc_wsa_macro_dapm_widgets[] = {
 
 	SND_SOC_DAPM_OUTPUT("WSA_SPK1 OUT"),
 	SND_SOC_DAPM_OUTPUT("WSA_SPK2 OUT"),
+	SND_SOC_DAPM_OUTPUT("WSA_HAPT OUT"),
 
 	SND_SOC_DAPM_SUPPLY_S("WSA_MCLK", 0, SND_SOC_NOPM, 0, 0,
 	lpass_cdc_wsa_macro_mclk_event, SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
@@ -3190,6 +3167,10 @@ static const struct snd_soc_dapm_route wsa_audio_map[] = {
 	{"WSA AIF_CPS", NULL, "WSA_AIF_CPS Mixer"},
 	{"WSA AIF_CPS", NULL, "WSA_MCLK"},
 
+	/* Haptics PCM*/
+	{"WSA AIF4 PB", NULL, "WSA_MCLK"},
+	{"WSA_HAPT OUT", NULL, "WSA AIF4 PB"},
+
 	{"WSA RX_MIX EC0_MUX", "RX_MIX_TX0", "WSA_RX INT0 SEC MIX"},
 	{"WSA RX_MIX EC1_MUX", "RX_MIX_TX0", "WSA_RX INT0 SEC MIX"},
 	{"WSA RX_MIX EC0_MUX", "RX_MIX_TX1", "WSA_RX INT1 SEC MIX"},
@@ -3197,6 +3178,12 @@ static const struct snd_soc_dapm_route wsa_audio_map[] = {
 	{"WSA AIF_ECHO", NULL, "WSA RX_MIX EC0_MUX"},
 	{"WSA AIF_ECHO", NULL, "WSA RX_MIX EC1_MUX"},
 	{"WSA AIF_ECHO", NULL, "WSA_MCLK"},
+
+	{"WSA AIF PCM PB", NULL, "WSA_MCLK"},
+	{"WSA PCM CH1 MUX", "AIF_PCM_PB", "WSA AIF PCM PB"},
+	{"WSA PCM CH2 MUX", "AIF_PCM_PB", "WSA AIF PCM PB"},
+	{"WSA_SPK1 OUT", NULL, "WSA PCM CH1 MUX"},
+	{"WSA_SPK2 OUT", NULL, "WSA PCM CH2 MUX"},
 
 	{"WSA AIF1 PB", NULL, "WSA_MCLK"},
 	{"WSA AIF_MIX1 PB", NULL, "WSA_MCLK"},
@@ -3673,7 +3660,7 @@ static int lpass_cdc_wsa_macro_set_cur_state(
 		wsa_priv->thermal_cur_state = state;
 	} else {
 		dev_err_ratelimited(wsa_priv->dev,
-			"%s: incorrect requested state:%d\n",
+			"%s: incorrect requested state:%lu\n",
 			__func__, state);
 		return -EINVAL;
 	}
@@ -3698,7 +3685,6 @@ static int lpass_cdc_wsa_macro_init(struct snd_soc_component *component)
 	struct snd_soc_dapm_context *dapm =
 				snd_soc_component_get_dapm(component);
 	int ret;
-	u32 version;
 	struct device *wsa_dev = NULL;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv = NULL;
 
@@ -3722,24 +3708,6 @@ static int lpass_cdc_wsa_macro_init(struct snd_soc_component *component)
 		return ret;
 	}
 
-	version = lpass_cdc_get_version(wsa_dev);
-
-	if (version <= LPASS_CDC_VERSION_2_5) {
-		ret = snd_soc_dapm_new_controls(dapm, lpass_cdc_wsa_macro_dapm_widgets_v2p5,
-						ARRAY_SIZE(lpass_cdc_wsa_macro_dapm_widgets_v2p5));
-		if (ret < 0) {
-			dev_err(wsa_dev, "%s: Failed to add lpass v2p5 controls\n", __func__);
-			return ret;
-		}
-	} else {
-		ret = snd_soc_dapm_new_controls(dapm, lpass_cdc_wsa_macro_dapm_widgets_v2p6,
-					ARRAY_SIZE(lpass_cdc_wsa_macro_dapm_widgets_v2p6));
-		if (ret < 0) {
-			dev_err(wsa_dev, "%s: Failed to add lpass v2p6 controls\n", __func__);
-			return ret;
-		}
-	}
-
 	ret = snd_soc_dapm_add_routes(dapm, wsa_audio_map,
 					ARRAY_SIZE(wsa_audio_map));
 	if (ret < 0) {
@@ -3760,12 +3728,15 @@ static int lpass_cdc_wsa_macro_init(struct snd_soc_component *component)
 		return ret;
 	}
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_AIF1 Playback");
+	snd_soc_dapm_ignore_suspend(dapm, "WSA AIF4 Playback");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_AIF_MIX1 Playback");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_AIF_VI Capture");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_AIF_ECHO Capture");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_AIF_CPS Capture");
+	snd_soc_dapm_ignore_suspend(dapm, "WSA AIF PCM Playback");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_SPK1 OUT");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_SPK2 OUT");
+	snd_soc_dapm_ignore_suspend(dapm, "WSA_HAPT OUT");
 	snd_soc_dapm_ignore_suspend(dapm, "VIINPUT_WSA");
 	snd_soc_dapm_ignore_suspend(dapm, "CPSINPUT_WSA");
 	snd_soc_dapm_ignore_suspend(dapm, "WSA SRC0_INP");
@@ -3773,6 +3744,9 @@ static int lpass_cdc_wsa_macro_init(struct snd_soc_component *component)
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_TX DEC1_INP");
 	snd_soc_dapm_sync(dapm);
 
+	wsa_priv->wsa_vi_dec_enable_work.wsa_priv = wsa_priv;
+	INIT_DELAYED_WORK(&wsa_priv->wsa_vi_dec_enable_work.dwork,
+		lpass_cdc_wsa_macro_enable_vi_decimator);
 	wsa_priv->component = component;
 	wsa_priv->spkr_gain_offset = LPASS_CDC_WSA_MACRO_GAIN_OFFSET_0_DB;
 	lpass_cdc_wsa_macro_init_reg(component);
@@ -3823,11 +3797,11 @@ static void lpass_cdc_wsa_macro_add_child_devices(struct work_struct *work)
 	for_each_available_child_of_node(wsa_priv->dev->of_node, node) {
 		if (strnstr(node->name, "wsa_swr_master",
 				strlen("wsa_swr_master")) != NULL)
-			strlcpy(plat_dev_name, "wsa_swr_ctrl",
+			strscpy(plat_dev_name, "wsa_swr_ctrl",
 				(LPASS_CDC_WSA_MACRO_SWR_STRING_LEN - 1));
 		else if (strnstr(node->name, "msm_cdc_pinctrl",
 				 strlen("msm_cdc_pinctrl")) != NULL)
-			strlcpy(plat_dev_name, node->name,
+			strscpy(plat_dev_name, node->name,
 				(LPASS_CDC_WSA_MACRO_SWR_STRING_LEN - 1));
 		else
 			continue;
@@ -4146,16 +4120,25 @@ reg_macro_fail:
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static void lpass_cdc_wsa_macro_remove(struct platform_device *pdev)
+#else
+static int lpass_cdc_wsa_macro_remove(struct platform_device *pdev)
+#endif
 {
+	int rc = 0;
 	struct lpass_cdc_wsa_macro_priv *wsa_priv;
 	u16 count = 0;
 
 	wsa_priv = dev_get_drvdata(&pdev->dev);
 
-	if (!wsa_priv)
-		return;
+	if (!wsa_priv) {
+		rc = -EINVAL;
+		goto exit;
+	}
 
+	cancel_delayed_work_sync(
+			&wsa_priv->wsa_vi_dec_enable_work.dwork);
 	if (wsa_priv->tcdev)
 		thermal_cooling_device_unregister(wsa_priv->tcdev);
 
@@ -4168,6 +4151,12 @@ static void lpass_cdc_wsa_macro_remove(struct platform_device *pdev)
 	lpass_cdc_unregister_macro(&pdev->dev, WSA_MACRO);
 	mutex_destroy(&wsa_priv->mclk_lock);
 	mutex_destroy(&wsa_priv->swr_clk_lock);
+exit:
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+	return;
+#else
+	return rc;
+#endif
 }
 
 static const struct of_device_id lpass_cdc_wsa_macro_dt_match[] = {

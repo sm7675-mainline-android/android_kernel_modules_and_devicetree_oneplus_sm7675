@@ -31,4 +31,3 @@ struct gpr_device_id {
 };
 
 #endif /* AUDIO_MOD_DEVICETABLE_H */
-

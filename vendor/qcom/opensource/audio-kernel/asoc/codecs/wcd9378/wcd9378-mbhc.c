@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2018-2019, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include <linux/module.h>
 #include <linux/init.h>
@@ -872,6 +872,27 @@ static void wcd9378_mbhc_bcs_enable(struct wcd_mbhc *mbhc,
 		wcd9378_disable_bcs_before_slow_insert(mbhc->component, true);
 }
 
+static void wcd9378_mbhc_debounce_time_set(struct snd_soc_component *component)
+{
+	snd_soc_component_update_bits(component,
+		WCD9378_MBHC_NEW_CTL_1, 0x0F, 0x0D);
+}
+
+static int wcd9378_mbhc_force_micbias_disable(struct snd_soc_component *component,
+						int micb_num)
+{
+	struct wcd9378_priv *wcd9378 =
+			snd_soc_component_get_drvdata(component);
+
+	if (wcd9378->micb_ref[micb_num - 1] > 1)
+		wcd9378->micb_ref[micb_num - 1] = 1;
+
+	if (wcd9378->pullup_ref[micb_num - 1] > 0)
+		wcd9378->pullup_ref[micb_num - 1] = 0;
+
+	return wcd9378_micbias_control(component, micb_num, MICB_DISABLE, false);
+}
+
 static const struct wcd_mbhc_cb mbhc_cb = {
 	.request_irq = wcd9378_mbhc_request_irq,
 	.irq_control = wcd9378_mbhc_irq_control,
@@ -898,6 +919,8 @@ static const struct wcd_mbhc_cb mbhc_cb = {
 	.mbhc_moisture_polling_ctrl = wcd9378_mbhc_moisture_polling_ctrl,
 	.mbhc_moisture_detect_en = wcd9378_mbhc_moisture_detect_en,
 	.bcs_enable = wcd9378_mbhc_bcs_enable,
+	.mbhc_button_debounce_set = wcd9378_mbhc_debounce_time_set,
+	.mbhc_force_micbias_disable = wcd9378_mbhc_force_micbias_disable,
 #ifdef OPLUS_ARCH_EXTENDS
 /* Add for dio switch plug in pop noise  */
 	.mbhc_micbias_adjust_voltage = wcd9378_mbhc_micbias_adjust_voltage,
@@ -930,7 +953,7 @@ static int wcd9378_hph_impedance_get(struct snd_kcontrol *kcontrol,
 {
 	uint32_t zl, zr;
 	bool hphr;
-	struct soc_multi_mixer_control *mc;
+	struct soc_mixer_control *mc;
 	struct snd_soc_component *component =
 					snd_soc_kcontrol_component(kcontrol);
 	struct wcd9378_mbhc *wcd9378_mbhc = wcd9378_soc_get_mbhc(component);
@@ -940,7 +963,7 @@ static int wcd9378_hph_impedance_get(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	mc = (struct soc_multi_mixer_control *)(kcontrol->private_value);
+	mc = (struct soc_mixer_control *)(kcontrol->private_value);
 	hphr = mc->shift;
 	wcd_mbhc_get_impedance(&wcd9378_mbhc->wcd_mbhc, &zl, &zr);
 	dev_dbg(component->dev, "%s: zl=%u(ohms), zr=%u(ohms)\n", __func__, zl, zr);
@@ -1099,14 +1122,11 @@ void wcd9378_mbhc_hs_detect_exit(struct snd_soc_component *component)
 	}
 	wcd_mbhc_stop(&wcd9378_mbhc->wcd_mbhc);
 
-#ifdef OPLUS_ARCH_EXTENDS
-/* disable micbias2 during ssr. CR#4097496 */
 	if (wcd9378_mbhc->wcd_mbhc.micbias_enable) {
 		wcd9378_micbias_control(component,
 				MIC_BIAS_2, MICB_DISABLE, false);
 		wcd9378_mbhc->wcd_mbhc.micbias_enable = false;
 	}
-#endif /* OPLUS_ARCH_EXTENDS */
 }
 EXPORT_SYMBOL_GPL(wcd9378_mbhc_hs_detect_exit);
 

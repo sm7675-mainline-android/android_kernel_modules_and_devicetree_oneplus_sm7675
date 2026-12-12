@@ -23,17 +23,29 @@
 #include "wcd-mbhc-adc.h"
 #include <asoc/wcd-mbhc-v2.h>
 #include <asoc/pdata.h>
+
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 #include <soc/oplus/system/oplus_mm_kevent_fb.h>
-#endif
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 #define WCD_MBHC_ADC_HS_THRESHOLD_MV    1700
 #define WCD_MBHC_ADC_HPH_THRESHOLD_MV   75
 #define WCD_MBHC_ADC_MICBIAS_MV         1800
 #define WCD_MBHC_FAKE_INS_RETRY         4
+
 #ifdef OPLUS_ARCH_EXTENDS
 /* Add for wcd9378 dio switch plug in pop noise */
-#define WCD9378_MBHC_MIN_HS_MICB_MV         1050
+#define WCD9378_MBHC_MIN_HS_MICB_MV     1050
+#endif /* OPLUS_ARCH_EXTENDS */
+
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for adsp ssr */
+extern bool oplus_daemon_adsp_ssr(void);
+static void oplus_mbhc_adsp_ssr_work_fn(struct work_struct *work)
+{
+	pr_err("%s: enter\n",  __func__);
+	oplus_daemon_adsp_ssr();
+}
 #endif /* OPLUS_ARCH_EXTENDS */
 
 static int wcd_mbhc_get_micbias(struct wcd_mbhc *mbhc)
@@ -216,10 +228,10 @@ static bool wcd_mbhc_adc_detect_anc_plug_type(struct wcd_mbhc *mbhc)
 	u8 vref = 0;
 	int vref_mv[] = {1650, 1500, 1600, 1700};
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 	pr_info("%s: enter\n", __func__);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	if (mbhc->mbhc_cfg->anc_micbias < MIC_BIAS_1 ||
 	    mbhc->mbhc_cfg->anc_micbias > MIC_BIAS_4)
@@ -368,8 +380,8 @@ static int wcd_check_cross_conn(struct wcd_mbhc *mbhc)
 	if (mbhc->mbhc_cb->update_cross_conn_thr)
 		mbhc->mbhc_cb->update_cross_conn_thr(mbhc);
 
-	#ifndef OPLUS_ARCH_EXTENDS
-	/* Add for log cross conn switch pop noise */
+#ifndef OPLUS_ARCH_EXTENDS
+/* Add for log cross conn switch pop noise */
 	if (hphl_adc_res > mbhc->hphl_cross_conn_thr &&
 	    hphr_adc_res > mbhc->hphr_cross_conn_thr) {
 		plug_type = MBHC_PLUG_TYPE_GND_MIC_SWAP;
@@ -377,7 +389,7 @@ static int wcd_check_cross_conn(struct wcd_mbhc *mbhc)
 	} else {
 		pr_debug("%s: No Cross connection found\n", __func__);
 	}
-	#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 	pr_debug("%s: hphl_adc_res = %d, hphr_adc_res = %d.\n", __func__, hphl_adc_res, hphr_adc_res);
 	micbias_mv = wcd_mbhc_get_micbias(mbhc);
 	hphl_cross_conn_thr = (mbhc->hphl_cross_conn_thr * micbias_mv) / WCD_MBHC_ADC_MICBIAS_MV;
@@ -391,7 +403,7 @@ static int wcd_check_cross_conn(struct wcd_mbhc *mbhc)
 	} else {
 		pr_debug("%s: No Cross connection found\n", __func__);
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 done:
 	WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_FSM_EN, 0);
@@ -435,10 +447,10 @@ static int wcd_mbhc_adc_get_spl_hs_thres(struct wcd_mbhc *mbhc)
 		hs_threshold = ((WCD_MBHC_ADC_HS_THRESHOLD_MV *
 			micbias_mv) / WCD_MBHC_ADC_MICBIAS_MV);
 	}
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 	pr_info("%s: hs_threshold %d mv\n", __func__, hs_threshold);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	return hs_threshold;
 }
@@ -458,10 +470,10 @@ static int wcd_mbhc_adc_get_hs_thres(struct wcd_mbhc *mbhc)
 		hs_threshold = ((WCD_MBHC_ADC_HS_THRESHOLD_MV *
 			micbias_mv) / WCD_MBHC_ADC_MICBIAS_MV);
 	}
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 	pr_info("%s: hs_threshold %d mv\n", __func__, hs_threshold);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	return hs_threshold;
 }
@@ -481,10 +493,10 @@ static int wcd_mbhc_adc_get_hph_thres(struct wcd_mbhc *mbhc)
 		hph_threshold = ((WCD_MBHC_ADC_HPH_THRESHOLD_MV *
 			micbias_mv) / WCD_MBHC_ADC_MICBIAS_MV);
 	}
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 	pr_info("%s: hph_threshold %d mv\n", __func__, hph_threshold);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	return hph_threshold;
 }
@@ -572,12 +584,12 @@ static bool wcd_is_special_headset(struct wcd_mbhc *mbhc)
 		/* Wait for 50ms for FSM to update result */
 		msleep(50);
 		output_mv = wcd_measure_adc_once(mbhc, MUX_CTL_IN2P);
-		#ifndef OPLUS_ARCH_EXTENDS
-		/* Modify for adc measure failed */
+#ifndef OPLUS_ARCH_EXTENDS
+/* Modify for adc measure failed */
 		if (output_mv <= adc_threshold) {
-		#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 		if ((output_mv >= 0) && (output_mv <= adc_threshold)) {
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 			pr_debug("%s: Special headset detected in %d msecs\n",
 					__func__, delay);
 			is_spl_hs = true;
@@ -658,44 +670,41 @@ static void wcd_cancel_hs_detect_plug(struct wcd_mbhc *mbhc,
 static void wcd_mbhc_adc_detect_plug_type(struct wcd_mbhc *mbhc)
 {
 	struct snd_soc_component *component = mbhc->component;
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for micbias2 */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for micbias2 */
 	bool micbias2 = false;
 	bool micbias_enable = false;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	pr_debug("%s: enter\n", __func__);
 	WCD_MBHC_RSC_ASSERT_LOCKED(mbhc);
 
-	#ifndef OPLUS_ARCH_EXTENDS
-	/* Add for cross conn would still use LR pull-GND */
+#ifndef OPLUS_ARCH_EXTENDS
+/* Add for cross conn would still use LR pull-GND */
 	if (mbhc->mbhc_cb->hph_pull_down_ctrl)
-	#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 	if ((mbhc->mbhc_cb->hph_pull_down_ctrl) && (mbhc->need_cross_conn))
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 		mbhc->mbhc_cb->hph_pull_down_ctrl(component, false);
 
 	WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_DETECTION_DONE, 0);
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for dio switch plug in pop noise */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for dio switch plug in pop noise */
 	if (mbhc->need_cross_conn && mbhc->mbhc_cfg && mbhc->mbhc_cfg->swap_gnd_mic) {
 		if (mbhc->mbhc_cb->get_micbias_val && mbhc->mbhc_cb->mbhc_micbias_adjust_voltage) {
-			/* for wcd9378 change micbias to 1.05v first*/
 			pr_debug("%s:change micbias to 1.05v\n", __func__);
 			mbhc->mbhc_cb->mbhc_micbias_adjust_voltage(component, MIC_BIAS_2, WCD9378_MBHC_MIN_HS_MICB_MV);
 			micbias_enable = true;
 		} else {
-			/* change micbias to 1v first */
 			pr_debug("%s: change micbias to 1v\n", __func__);
 			WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB2_VOUT, 0x00);
 		}
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
-
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	if (mbhc->mbhc_cb->mbhc_micbias_control) {
 #ifdef OPLUS_ARCH_EXTENDS
-/*Add for wcd9378 dio switch plug in pop noise */
+/* Add for wcd9378 dio switch plug in pop noise */
 		if (mbhc->mbhc_cb->get_micbias_val && micbias_enable) {
 			pr_debug("%s: Mic Bias already enabled\n", __func__);
 		} else {
@@ -706,16 +715,16 @@ static void wcd_mbhc_adc_detect_plug_type(struct wcd_mbhc *mbhc)
 						    MICB_ENABLE);
 #endif /* OPLUS_ARCH_EXTENDS */
 
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* workaround to fix headset recording pop noise */
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround to fix headset recording pop noise */
 		if (mbhc->headset_micbias_alwayon) {
 			mbhc->micbias_enable = true;
 			pr_info("%s: Headset Mic Bias is set for alwayon\n", __func__);
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* Add for micbias2 but not for wcd9378 */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for micbias2, wcd9378 is not supported */
 		if (mbhc->mbhc_cb->micbias_enable_status) {
 			micbias2 = mbhc->mbhc_cb->micbias_enable_status(mbhc, MIC_BIAS_2);
 			if (!micbias2) {
@@ -724,7 +733,7 @@ static void wcd_mbhc_adc_detect_plug_type(struct wcd_mbhc *mbhc)
 				WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB_CTRL, 1);
 			}
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	} else {
 		pr_err("%s: Mic Bias is not enabled\n", __func__);
 		return;
@@ -766,11 +775,8 @@ static void wcd_mbhc_detect_plug_type_new(struct work_struct *work)
 {
 	struct delayed_work *dwork;
 	struct wcd_mbhc *mbhc;
-    struct snd_soc_component *component;
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for micbias2 */
+	struct snd_soc_component *component;
 	bool micbias2 = false;
-	#endif /* OPLUS_ARCH_EXTENDS */
 
 	dwork = to_delayed_work(work);
 	mbhc = container_of(dwork, struct wcd_mbhc, hp_detect_work);
@@ -781,12 +787,7 @@ static void wcd_mbhc_detect_plug_type_new(struct work_struct *work)
 	WCD_MBHC_RSC_LOCK(mbhc);
 	WCD_MBHC_RSC_ASSERT_LOCKED(mbhc);
 
-	#ifndef OPLUS_ARCH_EXTENDS
-	/* Add for cross conn would still use LR pull-GND */
-	if (mbhc->mbhc_cb->hph_pull_down_ctrl)
-	#else /* OPLUS_ARCH_EXTENDS */
 	if ((mbhc->mbhc_cb->hph_pull_down_ctrl) && (mbhc->need_cross_conn))
-	#endif /* OPLUS_ARCH_EXTENDS */
 		mbhc->mbhc_cb->hph_pull_down_ctrl(component, false);
 
 	WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_DETECTION_DONE, 0);
@@ -794,16 +795,11 @@ static void wcd_mbhc_detect_plug_type_new(struct work_struct *work)
 	if (mbhc->mbhc_cb->mbhc_micbias_control) {
 		mbhc->mbhc_cb->mbhc_micbias_control(component, MIC_BIAS_2,
 						    MICB_ENABLE);
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* workaround to fix headset recording pop noise */
 		if (mbhc->headset_micbias_alwayon) {
 			mbhc->micbias_enable = true;
 			pr_info("%s: Headset Mic Bias is set for alwayon\n", __func__);
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
 
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* Add for micbias2 */
 		if (mbhc->mbhc_cb->micbias_enable_status) {
 			micbias2 = mbhc->mbhc_cb->micbias_enable_status(mbhc, MIC_BIAS_2);
 			if (!micbias2) {
@@ -812,7 +808,6 @@ static void wcd_mbhc_detect_plug_type_new(struct work_struct *work)
 				WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB_CTRL, 1);
 			}
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
 	} else {
 		pr_err("%s: Mic Bias is not enabled\n", __func__);
 		return;
@@ -830,16 +825,16 @@ static void wcd_mbhc_detect_plug_type_new(struct work_struct *work)
 static void wcd_micbias_disable(struct wcd_mbhc *mbhc)
 {
 	if (mbhc->micbias_enable) {
-		#ifndef OPLUS_ARCH_EXTENDS
-		/* Modify for null pointer protect */
+#ifndef OPLUS_ARCH_EXTENDS
+/* Modify for null pointer protect */
 		mbhc->mbhc_cb->mbhc_micb_ctrl_thr_mic(
 			mbhc->component, MIC_BIAS_2, false);
-		#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 		if (mbhc->mbhc_cb->mbhc_micb_ctrl_thr_mic) {
 			mbhc->mbhc_cb->mbhc_micb_ctrl_thr_mic(
 				mbhc->component, MIC_BIAS_2, false);
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 		if (mbhc->mbhc_cb->set_micbias_value)
 			mbhc->mbhc_cb->set_micbias_value(
 					mbhc->component);
@@ -853,13 +848,13 @@ static int wcd_mbhc_get_plug_from_adc(struct wcd_mbhc *mbhc, int adc_result)
 	enum wcd_mbhc_plug_type plug_type = MBHC_PLUG_TYPE_INVALID;
 	u32 hph_thr = 0, hs_thr = 0;
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for invalid adc result */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for invalid adc result */
 	pr_info("%s: adc_result %d mv\n", __func__, adc_result);
 	if (adc_result < 0) {
 		return plug_type;
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	hs_thr = wcd_mbhc_adc_get_hs_thres(mbhc);
 	hph_thr = wcd_mbhc_adc_get_hph_thres(mbhc);
 
@@ -892,11 +887,15 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	int ret = 0;
 	int spl_hs_count = 0;
 	int output_mv = 0;
+#ifndef OPLUS_ARCH_EXTENDS
+	int cross_conn;
+#else /* OPLUS_ARCH_EXTENDS */
 	int cross_conn = 0;
+#endif /* OPLUS_ARCH_EXTENDS */
 	int try = 0;
 	int hs_threshold, micbias_mv;
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headset detect */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headset detect */
 	int headset_count = 0;
 	int headphone_count = 0;
 	int high_hph_count = 0;
@@ -906,35 +905,42 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 	int output_mv_second = 0;
 	/* added for record the MBHC_PLUG_TYPE_GND_MIC_SWAP type has been detected after mic swap */
 	bool swap_type_cnt = false;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 	int retry = 0;
 	char buf[MM_KEVENT_MAX_PAYLOAD_SIZE] = {0};
-	#endif
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 	pr_debug("%s: enter\n", __func__);
 
 	mbhc = container_of(work, struct wcd_mbhc, correct_plug_swch);
 	component = mbhc->component;
 
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround for mic mute or headset not detect issue after ESD. case07374404 */
+	if (mbhc->mbhc_cb && mbhc->mbhc_cb->check_corrupted) {
+		mbhc->mbhc_cb->check_corrupted(mbhc);
+	}
+#endif /* OPLUS_ARCH_EXTENDS */
+
 	micbias_mv = wcd_mbhc_get_micbias(mbhc);
 	hs_threshold = wcd_mbhc_adc_get_hs_thres(mbhc);
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 	pr_info("%s: micbias_mv %d mv\n", __func__, micbias_mv);
 	pr_info("%s: hs_threshold %d mv\n", __func__, hs_threshold);
 	hph_threshold = wcd_mbhc_adc_get_hph_thres(mbhc);
 	pr_info("%s: hph_threshold %d mv\n", __func__, hph_threshold);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	WCD_MBHC_RSC_LOCK(mbhc);
 	/* Mask ADC COMPLETE interrupt */
 	wcd_mbhc_hs_elec_irq(mbhc, WCD_MBHC_ELEC_HS_INS, false);
 	WCD_MBHC_RSC_UNLOCK(mbhc);
 
-	#ifndef OPLUS_ARCH_EXTENDS
-	/* Add for mbhc cross connection */
+#ifndef OPLUS_ARCH_EXTENDS
+/* Add for mbhc cross connection */
 	/* Check for cross connection */
 	do {
 		cross_conn = wcd_check_cross_conn(mbhc);
@@ -947,8 +953,8 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 			 __func__, plug_type);
 		goto correct_plug_type;
 	}
-	#else /* OPLUS_ARCH_EXTENDS */
-	if (mbhc->need_cross_conn && mbhc->mbhc_cfg->swap_gnd_mic) {
+#else /* OPLUS_ARCH_EXTENDS */
+	if (mbhc->need_cross_conn) {
 		/* Check for cross connection */
 		do {
 			cross_conn = wcd_check_cross_conn(mbhc);
@@ -956,25 +962,22 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 		} while (try < mbhc->swap_thr);
 
 		/* close micbias before switch gnd and mic for pop noise issue */
+		pr_debug("%s: close micbias before switch gnd and mic for pop noise issue.\n", __func__);
 		if (mbhc->mbhc_cb->get_micbias_val && mbhc->mbhc_cb->mbhc_micbias_control) {
-			pr_debug("%s:close micbias2 for wcd9378 before switch gnd and mic for pop noise issue.\n", __func__);
 			mbhc->mbhc_cb->mbhc_micbias_control(component, MIC_BIAS_2, MICB_DISABLE);
 		} else {
-			pr_debug("%s: close micbias for other codec before switch gnd and mic for pop noise issue.\n", __func__);
 			WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB_CTRL, 0);
 		}
 		usleep_range(10000, 10100);
 
-		if (cross_conn > 0) {
+		if (cross_conn > 0 && mbhc->mbhc_cfg->swap_gnd_mic) {
 			mbhc->mbhc_cfg->swap_gnd_mic(component, true);
 		}
 
-		/* open micbias after switch gnd and mic for pop noise issue and pull micbias to 2700mv*/
+		/* open micbias after switch gnd and mic for pop noise issue */
 		if (mbhc->mbhc_cb->get_micbias_val && mbhc->mbhc_cb->mbhc_micbias_control) {
-			pr_debug("%s:open micbias after switch gnd and mic and pull micbias to 2700mv for wcd9378.\n", __func__);
 			mbhc->mbhc_cb->mbhc_micbias_control(component, MIC_BIAS_2, MICB_ENABLE);
 		} else {
-			pr_debug("%s:open micbias after switch gnd and mic and pull micbias to 2700mv for other codec.\n", __func__);
 			WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB2_VOUT, 0x22);
 			WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_MICB_CTRL, 1);
 		}
@@ -998,14 +1001,14 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 			swap_type_cnt = true;
 		}
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	/* Find plug type */
 	output_mv = wcd_measure_adc_continuous(mbhc);
 	plug_type = wcd_mbhc_get_plug_from_adc(mbhc, output_mv);
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for some sound card or microphone only support one connecting state */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for some sound card or microphone only support one connecting state */
 	if (((plug_type != MBHC_PLUG_TYPE_HEADSET) ||
 			(output_mv < TRY_SWITCH_THRESHOLD_MV)) &&
 	    (mbhc->mbhc_cfg->enable_usbc_analog) &&
@@ -1028,7 +1031,7 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 			}
 		}
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	/*
 	 * Report plug type if it is either headset or headphone
@@ -1051,14 +1054,14 @@ static void wcd_correct_swch_plug(struct work_struct *work)
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_ADC_MODE, 0);
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_ADC_EN, 0);
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_DETECTION_DONE, 1);
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* typeC Headset don't need loop check */
+#ifdef OPLUS_ARCH_EXTENDS
+/* typeC Headset don't need loop check */
 		if(mbhc->mbhc_cfg->enable_usbc_analog &&
 			mbhc->current_plug == MBHC_PLUG_TYPE_HEADSET) {
 			pr_err("%s: headset report\n", __func__);
 			goto enable_supply;
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	}
 
 #ifndef OPLUS_ARCH_EXTENDS
@@ -1094,13 +1097,13 @@ correct_plug_type:
 		 * btn press/release for HEADSET type during correct work.
 		 */
 		output_mv = wcd_measure_adc_once(mbhc, MUX_CTL_IN2P);
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* Add for adc measure failed */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for adc measure failed */
 		if (output_mv < 0) {
 			pr_info("%s: MUX_CTL_IN2P adc measurement failed!\n", __func__);
 			continue;
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 		/*
 		 * instead of hogging system by contineous polling, wait for
@@ -1113,10 +1116,10 @@ correct_plug_type:
 			spl_hs = wcd_mbhc_adc_check_for_spl_headset(mbhc,
 								&spl_hs_count);
 
-			#ifdef OPLUS_ARCH_EXTENDS
-			/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 			pr_info("%s: spl_hs_count %d, spl_hs %d\n", __func__, spl_hs_count, spl_hs);
-			#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 			if (spl_hs)
 				pr_debug("%s: Detected special HS (%d)\n",
@@ -1131,26 +1134,26 @@ correct_plug_type:
 			}
 		}
 
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* Add for adc measure failed */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for adc measure failed */
 		if (output_mv < 0) {
 			pr_info("%s: invalid output_mv %d!\n", __func__, output_mv);
 			continue;
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 		if (mbhc->mbhc_cb->hph_pa_on_status)
 			is_pa_on = mbhc->mbhc_cb->hph_pa_on_status(
 					mbhc->component);
 
-		#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 		retry++;
-		#endif /* OPLUS_FEATURE_MM_FEEDBACK */
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
-		#ifdef OPLUS_ARCH_EXTENDS
-		/* Add for mbhc cross connection */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for mbhc cross connection */
 		if (mbhc->need_cross_conn && !swap_type_cnt) {
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 		if ((output_mv <= hs_threshold) &&
 		    (!is_pa_on)) {
 			/* Check for cross connection*/
@@ -1171,10 +1174,10 @@ correct_plug_type:
 					 */
 					pr_debug("%s: switch did not work\n",
 						 __func__);
-					#ifndef OPLUS_ARCH_EXTENDS
-					/* support special hp which cross_conn result may changed */
+#ifndef OPLUS_ARCH_EXTENDS
+/* support special hp which cross_conn result may changed */
 					plug_type = MBHC_PLUG_TYPE_GND_MIC_SWAP;
-					#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 					if ((!!ret && !cross_conn) &&
 						(mbhc->mbhc_cfg->enable_usbc_analog) && (!wcd_swch_level_remove(mbhc))) {
 						pr_info("%s: special headphone insert need check mic adc to figure out type\n", __func__);
@@ -1183,7 +1186,7 @@ correct_plug_type:
 					} else {
 					    plug_type = MBHC_PLUG_TYPE_GND_MIC_SWAP;
 					}
-					#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 					goto report;
 				} else {
 					plug_type = MBHC_PLUG_TYPE_GND_MIC_SWAP;
@@ -1216,17 +1219,17 @@ correct_plug_type:
 				}
 			}
 		}
-		#ifdef OPLUS_ARCH_EXTENDS
-		/*Add for mbhc cross connection*/
+#ifdef OPLUS_ARCH_EXTENDS
+/*Add for mbhc cross connection*/
 		} //need_cross_conn
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 		if (output_mv > hs_threshold) {
 			pr_debug("%s: cable is extension cable\n", __func__);
 			plug_type = MBHC_PLUG_TYPE_HIGH_HPH;
 			wrk_complete = true;
-			#ifdef OPLUS_ARCH_EXTENDS
-			/* Add for HIGH_HPH loop detect */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for HIGH_HPH loop detect */
 			high_hph_count++;
 			if ((high_hph_count == HIGH_HPH_DETECT_RETRY_CNT) && !headset_count && !headphone_count) {
 				pr_info("%s: HIGH_HPH type, break loop detect\n", __func__);
@@ -1234,7 +1237,7 @@ correct_plug_type:
 			}
 
 			continue;
-			#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 		} else {
 			pr_debug("%s: cable might be headset: %d\n", __func__,
 				 plug_type);
@@ -1242,8 +1245,8 @@ correct_plug_type:
 				plug_type = wcd_mbhc_get_plug_from_adc(
 						mbhc, output_mv);
 
-				#ifdef OPLUS_ARCH_EXTENDS
-				/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 				if (plug_type == MBHC_PLUG_TYPE_HEADPHONE) {
 					headphone_count++;
 				}
@@ -1255,7 +1258,7 @@ correct_plug_type:
 				pr_info("%s: spl_hs_reported %d\n", __func__, spl_hs_reported);
 				pr_info("%s: headphone_count %d\n", __func__, headphone_count);
 				pr_info("%s: headset_count %d\n", __func__, headset_count);
-				#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 				if (!spl_hs_reported &&
 				    spl_hs_count == WCD_MBHC_SPL_HS_CNT) {
@@ -1272,10 +1275,10 @@ correct_plug_type:
 				 * and if there is not button press without
 				 * release
 				 */
-				#ifdef OPLUS_ARCH_EXTENDS
-				/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 				pr_info("%s: loop current_plug %d\n", __func__, mbhc->current_plug);
-				#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 				if ((mbhc->current_plug !=
 				      MBHC_PLUG_TYPE_HEADSET) &&
 				     (mbhc->current_plug !=
@@ -1286,8 +1289,8 @@ correct_plug_type:
 						((spl_hs_count ==
 							WCD_MBHC_SPL_HS_CNT) ?
 							"special ":""));
-					#ifdef OPLUS_ARCH_EXTENDS
-					/* Add for headset detect */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headset detect */
 					if (MBHC_PLUG_TYPE_HEADPHONE == plug_type) {
 						if (headphone_count < 5) {
 						    continue;
@@ -1295,12 +1298,12 @@ correct_plug_type:
 						pr_err("%s: headphone_count = %d\n",
 						    __func__, headphone_count);
 					}
-					#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 					goto report;
 				}
 
-				#ifdef OPLUS_ARCH_EXTENDS
-				/* Add for quick report 3pole */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for quick report 3pole */
 				if ((mbhc->current_plug == MBHC_PLUG_TYPE_HEADSET)
 					&& (!wcd_swch_level_remove(mbhc))) {
 					if (headphone_count == 6) {
@@ -1313,7 +1316,7 @@ correct_plug_type:
 						break;
 					}
 				}
-				#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 			}
 			wrk_complete = false;
 		}
@@ -1360,8 +1363,8 @@ report:
 
 	WCD_MBHC_RSC_LOCK(mbhc);
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for remove report */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for remove report */
 	pr_info("%s: mbhc current_plug %d\n", __func__, mbhc->current_plug);
 	if (mbhc->current_plug != plug_type) {
 		//4pole -> 3pole
@@ -1394,7 +1397,7 @@ report:
 			}
 		}
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	wcd_mbhc_find_plug_and_report(mbhc, plug_type);
 	WCD_MBHC_RSC_UNLOCK(mbhc);
@@ -1405,13 +1408,12 @@ enable_supply:
 	 * For other plug type, clear the bit.
 	 */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for delay 500ms before close the micbias to solve iPhone can't record issue */
-	/* If micbias alway on, no need to add delay */
-	if ((plug_type == MBHC_PLUG_TYPE_HEADSET) && !mbhc->micbias_enable) {
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for delay 500ms before close the micbias to solve iPhone can't record issue */
+	if (plug_type == MBHC_PLUG_TYPE_HEADSET) {
 		msleep(500);
 	}
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
 	if (plug_type == MBHC_PLUG_TYPE_HEADSET ||
 	    plug_type == MBHC_PLUG_TYPE_ANC_HEADPHONE)
@@ -1425,11 +1427,11 @@ enable_supply:
 	if (mbhc->mbhc_cb->mbhc_micbias_control)
 		wcd_mbhc_adc_update_fsm_source(mbhc, plug_type);
 exit:
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for log */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for log */
 	pr_info("%s: mbhc exit plug_type %d, micbias_enable %d\n",
 		__func__, plug_type, mbhc->micbias_enable);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	if (mbhc->mbhc_cb->mbhc_micbias_control &&
 	    !mbhc->micbias_enable)
 		mbhc->mbhc_cb->mbhc_micbias_control(component, MIC_BIAS_2,
@@ -1483,7 +1485,7 @@ exit:
 
 	mbhc->mbhc_cb->lock_sleep(mbhc, false);
 
-	#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 	if (mbhc->fb_ctl & TEST_HEADPHONE_FEEDBACK_10009) {
 		plug_type = MBHC_PLUG_TYPE_INVALID;
 		pr_info("%s: just for test 10009, set plug_type = %d\n", __func__, plug_type);
@@ -1496,7 +1498,8 @@ exit:
 				__func__, plug_type, output_mv, retry);
 		upload_mm_fb_kevent_to_atlas_limit(OPLUS_AUDIO_EVENTID_HEADSET_DET, buf, MM_FB_KEY_RATELIMIT_1MIN);
 	}
-	#endif /* OPLUS_FEATURE_MM_FEEDBACK */
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+
 	pr_debug("%s: leave\n", __func__);
 }
 
@@ -1667,14 +1670,14 @@ static irqreturn_t wcd_mbhc_adc_hs_ins_irq(int irq, void *data)
 	 * headset not headphone.
 	 */
 	if (mbhc->current_plug == MBHC_PLUG_TYPE_HEADPHONE) {
-		#ifndef OPLUS_ARCH_EXTENDS
-		/* Modify for headphone remove issue */
+#ifndef OPLUS_ARCH_EXTENDS
+/* Modify for headphone remove issue */
 		wcd_mbhc_hs_elec_irq(mbhc, WCD_MBHC_ELEC_HS_INS, false);
 		WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_DETECTION_DONE, 1);
 		wcd_mbhc_find_plug_and_report(mbhc, MBHC_PLUG_TYPE_HEADSET);
 		WCD_MBHC_RSC_UNLOCK(mbhc);
 		return IRQ_HANDLED;
-		#else /* OPLUS_ARCH_EXTENDS */
+#else /* OPLUS_ARCH_EXTENDS */
 		if (mbhc->irq_trigger_enable) {
 			WCD_MBHC_RSC_UNLOCK(mbhc);
 			pr_info("%s: schedule mech_irq_trigger_dwork.\n", __func__);
@@ -1687,7 +1690,7 @@ static irqreturn_t wcd_mbhc_adc_hs_ins_irq(int irq, void *data)
 			WCD_MBHC_RSC_UNLOCK(mbhc);
 			return IRQ_HANDLED;
 		}
-		#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	}
 
 	if (!mbhc->mbhc_cfg->detect_extn_cable) {
@@ -1731,14 +1734,19 @@ void wcd_mbhc_adc_init(struct wcd_mbhc *mbhc)
 	}
 	mbhc->mbhc_fn = &mbhc_fn;
 	INIT_WORK(&mbhc->correct_plug_swch, wcd_correct_swch_plug);
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headset detect */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headset detect */
 	INIT_DELAYED_WORK(&mbhc->hp_detect_work, wcd_mbhc_detect_plug_type_new);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headphone remove issue */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headphone remove issue */
 	INIT_DELAYED_WORK(&mbhc->mech_irq_trigger_dwork, wcd_mech_irq_dwork);
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
+
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for adsp ssr */
+	INIT_DELAYED_WORK(&mbhc->adsp_ssr_work, oplus_mbhc_adsp_ssr_work_fn);
+#endif /* OPLUS_ARCH_EXTENDS */
 }
 EXPORT_SYMBOL(wcd_mbhc_adc_init);

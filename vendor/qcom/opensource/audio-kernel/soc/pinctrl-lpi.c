@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/gpio.h>
@@ -22,6 +22,8 @@
 #include <dsp/digital-cdc-rsc-mgr.h>
 #include <linux/pm_runtime.h>
 #include <dsp/audio_notifier.h>
+#include <linux/gpio/driver.h>
+#include <linux/version.h>
 
 #include "core.h"
 #include "pinctrl-utils.h"
@@ -334,7 +336,7 @@ static int lpi_config_get(struct pinctrl_dev *pctldev,
 		arg = pad->pullup == LPI_GPIO_PULL_UP;
 		break;
 	case PIN_CONFIG_INPUT_ENABLE:
-	case PIN_CONFIG_LEVEL:
+	case PIN_CONFIG_OUTPUT:
 		arg = pad->output_enabled;
 		break;
 	default:
@@ -389,7 +391,7 @@ static int lpi_config_set(struct pinctrl_dev *pctldev, unsigned int pin,
 		case PIN_CONFIG_INPUT_ENABLE:
 			pad->output_enabled = false;
 			break;
-		case PIN_CONFIG_LEVEL:
+		case PIN_CONFIG_OUTPUT:
 			pad->output_enabled = true;
 			pad->value = arg;
 			break;
@@ -494,7 +496,7 @@ static int lpi_gpio_direction_output(struct gpio_chip *chip,
 	struct lpi_gpio_state *state = gpiochip_get_data(chip);
 	unsigned long config;
 
-	config = pinconf_to_config_packed(PIN_CONFIG_LEVEL, val);
+	config = pinconf_to_config_packed(PIN_CONFIG_OUTPUT, val);
 
 	return lpi_config_set(state->ctrl, pin, &config, 1);
 }
@@ -511,14 +513,14 @@ static int lpi_gpio_get(struct gpio_chip *chip, unsigned int pin)
 	return value;
 }
 
-static int lpi_gpio_set(struct gpio_chip *chip, unsigned int pin, int value)
+static void lpi_gpio_set(struct gpio_chip *chip, unsigned int pin, int value)
 {
 	struct lpi_gpio_state *state = gpiochip_get_data(chip);
 	unsigned long config;
 
-	config = pinconf_to_config_packed(PIN_CONFIG_LEVEL, value);
+	config = pinconf_to_config_packed(PIN_CONFIG_OUTPUT, value);
 
-	return lpi_config_set(state->ctrl, pin, &config, 1);
+	lpi_config_set(state->ctrl, pin, &config, 1);
 }
 
 static int lpi_notifier_service_cb(struct notifier_block *this,
@@ -921,7 +923,12 @@ err_io:
 	return ret;
 }
 
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static void lpi_pinctrl_remove(struct platform_device *pdev)
+#else
+static int lpi_pinctrl_remove(struct platform_device *pdev)
+#endif
 {
 	struct lpi_gpio_state *state = platform_get_drvdata(pdev);
 
@@ -933,6 +940,9 @@ static void lpi_pinctrl_remove(struct platform_device *pdev)
 	gpiochip_remove(&state->chip);
 	mutex_destroy(&state->core_hw_vote_lock);
 	mutex_destroy(&state->slew_access_lock);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0)
+	return 0;
+#endif
 }
 
 static const struct of_device_id lpi_pinctrl_of_match[] = {

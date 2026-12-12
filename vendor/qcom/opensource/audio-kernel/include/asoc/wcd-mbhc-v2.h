@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Copyright (c) 2014-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #ifndef __WCD_MBHC_V2_H__
 #define __WCD_MBHC_V2_H__
@@ -12,6 +12,12 @@
 #include <linux/extcon-provider.h>
 #include "wcdcal-hwdep.h"
 #include <sound/jack.h>
+
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for L_DET gpio level shift */
+#include <linux/pinctrl/consumer.h>
+#endif /* OPLUS_ARCH_EXTENDS */
+
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 #include <linux/pm_wakeup.h>
 #define HEADSET_ERR_FB_VERSION    "1.0.0"
@@ -19,7 +25,7 @@
 #define TEST_KERNEL_FEEDBACK_10047          0x01
 #define TEST_HEADPHONE_FEEDBACK_10009       0x02
 #define BYPASS_HEADPHONE_FEEDBACK_10009     0x04
-#endif
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
 
 #define TOMBAK_MBHC_NC	0
 #define TOMBAK_MBHC_NO	1
@@ -477,7 +483,7 @@ struct wcd_mbhc_intr {
 
 struct wcd_mbhc_register {
 	const char *id;
-	u32 reg;
+	int reg;
 	u8 mask;
 	u8 offset;
 	u8 invert;
@@ -559,6 +565,13 @@ struct wcd_mbhc_cb {
 	void (*mbhc_moisture_detect_en)(struct wcd_mbhc *mbhc, bool enable);
 	void (*surge_reset_routine)(struct wcd_mbhc *mbhc);
 	void (*zdet_leakage_resistance)(struct wcd_mbhc *mbhc, bool enable);
+	void (*mbhc_button_debounce_set)(struct snd_soc_component *component);
+	int (*mbhc_force_micbias_disable)(struct snd_soc_component *component,
+								int micb_num);
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround for mic mute or headset not detect issue after ESD. case07374404 */
+	void (*check_corrupted)(struct wcd_mbhc *mbhc);
+#endif /* OPLUS_ARCH_EXTENDS */
 };
 
 struct wcd_mbhc_fn {
@@ -584,10 +597,10 @@ struct wcd_mbhc {
 	wait_queue_head_t wait_btn_press;
 	bool is_btn_press;
 	u8 current_plug;
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for fix headset not correct after ssr */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for fix headset not correct after ssr */
 	u8 plug_before_ssr;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 	bool in_swch_irq_handler;
 	bool hphl_swh; /*track HPHL switch NC / NO */
 	bool gnd_swh; /*track GND switch NC / NO */
@@ -654,56 +667,71 @@ struct wcd_mbhc {
 
 	struct wcd_mbhc_fn *mbhc_fn;
 	bool force_linein;
-	struct device_node *wcd_usbss_aatc_dev_np;
+	struct device_node *aatc_dev_np;
+#ifdef OPLUS_ARCH_EXTENDS
 	struct device_node *fsa_aatc_dev_np;
+	struct device_node *oplus_aatc_dev_np;
+#endif /* OPLUS_ARCH_EXTENDS */
 	struct notifier_block aatc_dev_nb;
 
 	struct extcon_dev *extdev;
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for L_DET gpio level shift */
+	struct pinctrl *det_gpio_pinctrl;
+	struct pinctrl_state *det_gpio_active;
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/*Fix the l_det status when plug out after insertion*/
+#ifdef OPLUS_ARCH_EXTENDS
+/*Fix the l_det status when plug out after insertion*/
 	bool usbc_l_det_en;
 	unsigned long usbc_mode;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for mbhc cross connection */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for mbhc cross connection */
 	bool need_cross_conn;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headset detect */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headset detect */
 	struct delayed_work hp_detect_work;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headphone remove issue */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headphone remove issue */
 	bool irq_trigger_enable;
 	struct delayed_work mech_irq_trigger_dwork;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* workaround to fix headset recording pop noise */
+#ifdef OPLUS_ARCH_EXTENDS
+/* workaround to fix headset recording pop noise */
 	bool headset_micbias_alwayon;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* Add for headphone volume match to impedance */
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for headphone volume match to impedance */
 	bool enable_hp_impedance_detect;
-	#endif /* OPLUS_ARCH_EXTENDS */
+#endif /* OPLUS_ARCH_EXTENDS */
 
-	#ifdef OPLUS_ARCH_EXTENDS
-	/* headset detect mode, 0:cc detect, 1:gpio detect */
+#ifdef OPLUS_ARCH_EXTENDS
+/* headset detect mode, 0:cc detect, 1:gpio detect */
 	unsigned int headset_detect_mode;
-	/* check whether L DET is disabled */
-	bool disable_hp_l_det;
-	#endif /* OPLUS_ARCH_EXTENDS */
 
-	#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
+/* check whether L DET is disabled */
+	bool disable_hp_l_det;
+#endif /* OPLUS_ARCH_EXTENDS */
+
+#if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 	unsigned int fb_ctl;
 	struct delayed_work hp_irq_chk_work;
 	struct wakeup_source *hp_wake_lock;
-	#endif /* OPLUS_FEATURE_MM_FEEDBACK */
+#endif /* CONFIG_OPLUS_FEATURE_MM_FEEDBACK */
+
+#ifdef OPLUS_ARCH_EXTENDS
+/* Add for adsp ssr */
+	int ssr_enable;
+	struct delayed_work adsp_ssr_work;
+#endif /* OPLUS_ARCH_EXTENDS */
 };
 
 void wcd_mbhc_find_plug_and_report(struct wcd_mbhc *mbhc,

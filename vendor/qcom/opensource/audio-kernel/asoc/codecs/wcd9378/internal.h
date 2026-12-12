@@ -1,8 +1,8 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
-/*
- * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+//
+/* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: GPL-2.0-only
  */
+
 
 #ifndef _WCD9378_INTERNAL_H
 #define _WCD9378_INTERNAL_H
@@ -214,6 +214,10 @@ enum {
 	WCD9378_IRQ_SAPU_PROT_MODE_CHG,
 	WCD9378_NUM_IRQS,
 };
+
+extern void sdca_devices_debugfs_dentry_create(struct sdca_debugfs_info *debugfs_info,
+				struct sdca_regdump_info *regdump_info);
+extern void sdca_devices_debugfs_dentry_remove(struct sdca_debugfs_info *debugfs_info);
 
 extern struct wcd9378_mbhc *wcd9378_soc_get_mbhc(
 				struct snd_soc_component *component);

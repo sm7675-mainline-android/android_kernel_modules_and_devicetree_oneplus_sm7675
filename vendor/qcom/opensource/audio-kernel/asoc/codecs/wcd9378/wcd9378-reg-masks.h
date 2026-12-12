@@ -1,6 +1,6 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
-/*
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+//
+/* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #ifndef WCD9378_REG_MASKS_H
@@ -3411,4 +3411,3 @@ WCD9378_##register_name##_##field_name##_MASK
 
 
 #endif /* WCD9378_REG_MASKS_H */
-

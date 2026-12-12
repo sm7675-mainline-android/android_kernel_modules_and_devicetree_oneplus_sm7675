@@ -190,7 +190,6 @@ struct swr_mstr_ctrl {
 	int hw_core_clk_en;
 	int aud_core_clk_en;
 	int clk_src;
-	u32 pcm_enable_count;
 	u32 disable_div2_clk_switch;
 	u32 rd_fifo_depth;
 	u32 wr_fifo_depth;
@@ -209,6 +208,7 @@ struct swr_mstr_ctrl {
 #ifdef OPLUS_ARCH_EXTENDS
 	struct delayed_work adsp_ssr_work;
 #endif /* OPLUS_ARCH_EXTENDS */
+	struct proc_dir_entry *swr_mstr_ctrl_proc_entry;
 };
 
 #endif /* _SWR_WCD_CTRL_H */

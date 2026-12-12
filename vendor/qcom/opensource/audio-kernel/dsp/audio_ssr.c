@@ -43,4 +43,3 @@ int audio_ssr_deregister(void *handle, struct notifier_block *nb)
 	return qcom_unregister_ssr_notifier(handle, nb);
 }
 EXPORT_SYMBOL(audio_ssr_deregister);
-
