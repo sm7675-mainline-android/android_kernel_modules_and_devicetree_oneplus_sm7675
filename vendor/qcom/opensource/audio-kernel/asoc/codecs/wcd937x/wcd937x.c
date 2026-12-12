@@ -1839,6 +1839,11 @@ static int wcd937x_event_notify(struct notifier_block *block,
 		}
 		wcd937x->mbhc->wcd_mbhc.deinit_in_progress = false;
 		break;
+	case BOLERO_SLV_EVT_CLK_NOTIFY:
+		snd_soc_component_update_bits(component,
+			WCD937X_DIGITAL_TOP_CLK_CFG, 0x06,
+				((val >> 0x10) << 0x01));
+		break;
 	default:
 		dev_err(component->dev, "%s: invalid event %d\n", __func__,
 			event);
@@ -2051,6 +2056,23 @@ static int wcd937x_ear_pa_gain_put(struct snd_kcontrol *kcontrol,
 
 	return 0;
 }
+
+int wcd937x_codec_get_dev_num(struct snd_soc_component *component)
+{
+	struct wcd937x_priv *wcd937x;
+
+	if (!component)
+		return -EINVAL;
+
+	wcd937x = snd_soc_component_get_drvdata(component);
+	if (!wcd937x || !wcd937x->rx_swr_dev) {
+		pr_err("%s: wcd937x component is NULL\n", __func__);
+		return -EINVAL;
+	}
+
+	return wcd937x->rx_swr_dev->dev_num;
+}
+EXPORT_SYMBOL_GPL(wcd937x_codec_get_dev_num);
 
 static int wcd937x_get_compander(struct snd_kcontrol *kcontrol,
 				 struct snd_ctl_elem_value *ucontrol)
@@ -2798,6 +2820,24 @@ static struct snd_info_entry_ops wcd937x_variant_ops = {
 	.read = wcd937x_variant_read,
 };
 
+int wcd937x_get_codec_variant(struct snd_soc_component *component)
+{
+	struct wcd937x_priv *priv = NULL;
+
+	if (!component)
+		return -EINVAL;
+
+	priv = snd_soc_component_get_drvdata(component);
+	if (!priv) {
+		dev_err(component->dev,
+			"%s:wcd937x not probed\n", __func__);
+		return 0;
+	}
+
+	return priv->variant;
+}
+EXPORT_SYMBOL_GPL(wcd937x_get_codec_variant);
+
 /*
  * wcd937x_info_create_codec_entry - creates wcd937x module
  * @codec_root: The parent directory
@@ -3123,6 +3163,11 @@ static int wcd937x_reset(struct device *dev)
 	}
 
 	value = msm_cdc_pinctrl_get_state(wcd937x->rst_np);
+	dev_info(dev, "%s: reset node=%pOF state=%d\n",
+		 __func__, wcd937x->rst_np, value);
+	if (value < 0)
+		return dev_err_probe(dev, -EPROBE_DEFER,
+				     "reset pinctrl unavailable: %d\n", value);
 	if (value > 0)
 		return 0;
 
@@ -3143,6 +3188,8 @@ static int wcd937x_reset(struct device *dev)
 	}
 	/* 20ms sleep required after pulling the reset gpio to HIGH */
 	usleep_range(20, 30);
+	dev_info(dev, "%s: reset active state=%d\n", __func__,
+		 msm_cdc_pinctrl_get_state(wcd937x->rst_np));
 
 	return rc;
 }
@@ -3313,14 +3360,15 @@ static int wcd937x_bind(struct device *dev)
 	pdata = wcd937x_populate_dt_data(dev);
 	if (!pdata) {
 		dev_err(dev, "%s: Fail to obtain platform data\n", __func__);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_pdata;
 	}
 	wcd937x->dev = dev;
 	wcd937x->dev->platform_data = pdata;
 	wcd937x->rst_np = pdata->rst_np;
 	ret = msm_cdc_init_supplies(dev, &wcd937x->supplies,
 				    pdata->regulator, pdata->num_supplies);
-	if (!wcd937x->supplies) {
+	if (ret) {
 		dev_err(dev, "%s: Cannot init wcd supplies\n",
 			__func__);
 		goto err_bind_all;
@@ -3364,9 +3412,9 @@ static int wcd937x_bind(struct device *dev)
 	}
 
 	ret = wcd937x_reset(dev);
-	if (ret == -EPROBE_DEFER) {
+	if (ret) {
 		dev_err(dev, "%s: wcd reset failed!\n", __func__);
-		goto err_bind_all;
+		goto err_disable_supplies;
 	}
 	/*
 	 * Add 5msec delay to provide sufficient time for
@@ -3380,7 +3428,7 @@ static int wcd937x_bind(struct device *dev)
 	if (ret) {
 		dev_err(dev, "%s: Slave bind failed, ret = %d\n",
 			__func__, ret);
-		goto err_bind_all;
+		goto err_disable_supplies;
 	}
 
 	ret = wcd937x_parse_port_mapping(dev, "qcom,rx_swr_ch_map", CODEC_RX);
@@ -3478,9 +3526,14 @@ err_irq:
 	wcd_irq_exit(&wcd937x->irq_info, wcd937x->virq);
 err:
 	component_unbind_all(dev, wcd937x);
+err_disable_supplies:
+	msm_cdc_release_supplies(dev, wcd937x->supplies,
+				 pdata->regulator, pdata->num_supplies);
 err_bind_all:
-	dev_set_drvdata(dev, NULL);
+	dev->platform_data = NULL;
 	kfree(pdata);
+err_pdata:
+	dev_set_drvdata(dev, NULL);
 	kfree(wcd937x);
 	return ret;
 }
@@ -3493,9 +3546,12 @@ static void wcd937x_unbind(struct device *dev)
 	wcd_irq_exit(&wcd937x->irq_info, wcd937x->virq);
 	snd_soc_unregister_component(dev);
 	component_unbind_all(dev, wcd937x);
+	msm_cdc_release_supplies(dev, wcd937x->supplies,
+				 pdata->regulator, pdata->num_supplies);
 	mutex_destroy(&wcd937x->micb_lock);
 	mutex_destroy(&wcd937x->ana_tx_clk_lock);
 	dev_set_drvdata(dev, NULL);
+	dev->platform_data = NULL;
 	kfree(pdata);
 	kfree(wcd937x);
 }

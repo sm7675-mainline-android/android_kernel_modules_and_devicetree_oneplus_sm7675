@@ -10,6 +10,7 @@
 #include <linux/device.h>
 #include <linux/kernel.h>
 #include <linux/component.h>
+#include <linux/delay.h>
 #include <soc/soundwire.h>
 
 #ifdef CONFIG_DEBUG_FS
@@ -277,6 +278,7 @@ static int wcd937x_slave_bind(struct device *dev,
 				struct device *master, void *data)
 {
 	int ret = 0;
+	int attempt;
 	struct wcd937x_slave_priv *wcd937x_slave = NULL;
 	uint8_t devnum = 0;
 	struct swr_device *pdev = to_swr_device(dev);
@@ -325,14 +327,24 @@ static int wcd937x_slave_bind(struct device *dev,
         }
 #endif
 
-	ret = swr_get_logical_dev_num(pdev, pdev->addr, &devnum);
-	if (ret) {
-		dev_dbg(&pdev->dev,
-				"%s get devnum %d for dev addr %lx failed\n",
-				__func__, devnum, pdev->addr);
-		swr_remove_device(pdev);
-		return ret;
+	for (attempt = 0; attempt < 20; attempt++) {
+		ret = swr_get_logical_dev_num(pdev, pdev->addr, &devnum);
+		if (!ret)
+			break;
+		if (attempt < 19)
+			usleep_range(4000, 4010);
 	}
+	if (ret) {
+		dev_err(dev, "%s: enumeration failed for %lx after %d attempts: %d\n",
+			__func__, pdev->addr, attempt, ret);
+#ifdef CONFIG_DEBUG_FS
+		debugfs_remove_recursive(wcd937x_slave->debugfs_wcd937x_dent);
+#endif
+		swr_set_dev_data(pdev, NULL);
+		return ret == -EINVAL ? -EPROBE_DEFER : ret;
+	}
+	dev_info(dev, "%s: enumerated %lx as devnum %u after %d attempts\n",
+		 __func__, pdev->addr, devnum, attempt + 1);
 	pdev->dev_num = devnum;
 
 	return ret;
