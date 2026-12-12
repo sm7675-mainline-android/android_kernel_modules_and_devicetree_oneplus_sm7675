@@ -136,6 +136,10 @@ endif
 UAPI_DIR :=	uapi/audio/
 UAPI_INC :=	-I$(AUDIO_ROOT)/include/$(UAPI_DIR)
 
+ifeq ($(CONFIG_ARCH_PINEAPPLE), y)
+ccflags-y += -include $(AUDIO_ROOT)/config/pineappleautoconf.h
+endif
+
 ############ COMMON ############
 COMMON_DIR :=	include
 COMMON_INC :=	-I$(AUDIO_ROOT)/$(COMMON_DIR)
