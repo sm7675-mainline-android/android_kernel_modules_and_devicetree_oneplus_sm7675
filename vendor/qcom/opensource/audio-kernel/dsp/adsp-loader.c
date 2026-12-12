@@ -92,6 +92,7 @@ struct adsp_loader_private {
 	struct kobject *boot_adsp_obj;
 	struct attribute_group *attr_group;
 	char *adsp_fw_name;
+	const char *adsp_dtb_name;
 	bool ssr_triggered;
 #ifdef OPLUS_ARCH_EXTENDS
 	bool ssr_deferred;
@@ -138,19 +139,21 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 	struct platform_device *pdev = adsp_private;
 	struct adsp_loader_private *priv = NULL;
 	const char *adsp_dt = "qcom,adsp-state";
+	const char *stage = "loader-setup";
 	int rc = 0;
-	u32 adsp_state;
+	u32 adsp_state = SPF_SUBSYS_UNKNOWN;
 	struct property *prop;
 	int size;
 	phandle rproc_phandle;
 	struct rproc *rproc;
 
 	if (!pdev) {
-		dev_err(&pdev->dev, "%s: Platform device null\n", __func__);
-		goto fail;
+		pr_err("adsp-loader: boot requested without platform device\n");
+		return;
 	}
 
 	if (!pdev->dev.of_node) {
+		rc = -ENODEV;
 		dev_err(&pdev->dev,
 			"%s: Device tree information missing\n", __func__);
 		goto fail;
@@ -158,11 +161,13 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 
 	priv = platform_get_drvdata(pdev);
 	if (!priv) {
+		rc = -ENODEV;
 		dev_err(&pdev->dev,
 		" %s: Private data get failed\n", __func__);
 		goto fail;
 	}
 
+	stage = "read-adsp-state";
 	rc = of_property_read_u32(pdev->dev.of_node, adsp_dt, &adsp_state);
 	if (rc) {
 		dev_err(&pdev->dev,
@@ -189,12 +194,16 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 
 	rproc_phandle = be32_to_cpup(prop->value);
 	priv->pil_h = rproc_get_by_phandle(rproc_phandle);
-	if (!priv->pil_h)
+	if (!priv->pil_h) {
+		stage = "get-remoteproc";
+		rc = -EPROBE_DEFER;
 		goto fail;
+	}
 
 	rproc = priv->pil_h;
 	if (!strcmp(rproc->name, "modem")) {
 		if (adsp_state == SPF_SUBSYS_DOWN) {
+			stage = "modem-boot";
 			rc = rproc_boot(priv->pil_h);
 			if (IS_ERR(priv->pil_h) || rc) {
 				dev_err(&pdev->dev, "%s: pil get failed,\n",
@@ -212,6 +221,10 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 
 load_adsp:
 	{
+		dev_info(&pdev->dev, "ADSP boot firmware=%s dtb=%s rproc_state=%d\n",
+			 priv->adsp_fw_name ?: "default",
+			 priv->adsp_dtb_name ?: "default",
+			 READ_ONCE(((struct rproc *)priv->pil_h)->state));
 		adsp_state = spf_core_is_apm_ready(ADSP_LOADER_APM_TIMEOUT_MS);
 		if (adsp_state == SPF_SUBSYS_DOWN) {
 			if (!priv->adsp_fw_name) {
@@ -220,6 +233,7 @@ load_adsp:
 			} else {
 				dev_info(&pdev->dev, "%s: Load ADSP with fw name %s\n",
 					__func__, priv->adsp_fw_name);
+				stage = "set-firmware";
 				rc = rproc_set_firmware(priv->pil_h,
 					priv->adsp_fw_name);
 				if (rc) {
@@ -228,6 +242,14 @@ load_adsp:
 					goto fail;
 				}
 			}
+			if (priv->adsp_dtb_name) {
+				stage = "set-dtb-firmware";
+				rc = qcom_rproc_set_dtb_firmware(priv->pil_h,
+							 priv->adsp_dtb_name);
+				if (rc)
+					goto fail;
+			}
+			stage = "rproc-boot";
 			rc = rproc_boot(priv->pil_h);
 			if (rc) {
 				dev_err(&pdev->dev, "%s: pil get failed,\n",
@@ -239,12 +261,14 @@ load_adsp:
 				"%s: ADSP state = %x\n", __func__, adsp_state);
 		}
 
-		dev_dbg(&pdev->dev, "%s: Q6/ADSP image is loaded\n", __func__);
+		dev_info(&pdev->dev, "ADSP boot result apm_state=%u rproc_state=%d\n",
+			 adsp_state, READ_ONCE(((struct rproc *)priv->pil_h)->state));
 		return;
 	}
 
 fail:
-	dev_err(&pdev->dev, "%s: Q6 image loading failed\n", __func__);
+	dev_err(&pdev->dev, "%s: Q6 image loading failed stage=%s rc=%d\n",
+		__func__, stage, rc);
 }
 
 static void adsp_loader_do(struct platform_device *pdev)
@@ -708,6 +732,8 @@ static int adsp_loader_probe(struct platform_device *pdev)
 				goto wqueue;
 			strscpy(priv->adsp_fw_name, adsp_fw_name,
 				fw_name_size);
+			of_property_read_string(pdev->dev.of_node, "adsp-dtb-name",
+						&priv->adsp_dtb_name);
 		}
 		goto wqueue;
 	}
@@ -779,10 +805,15 @@ static int adsp_loader_probe(struct platform_device *pdev)
 				goto wqueue;
 			strscpy(priv->adsp_fw_name, adsp_fw_name_array[i],
 				fw_name_size);
+			of_property_read_string_index(pdev->dev.of_node,
+						      "adsp-dtb-fw-names", i,
+						      &priv->adsp_dtb_name);
 			break;
 		}
 	}
 wqueue:
+	dev_info(&pdev->dev, "ADSP firmware selection firmware=%s dtb=%s\n",
+		 priv->adsp_fw_name ?: "default", priv->adsp_dtb_name ?: "default");
 #ifdef OPLUS_ARCH_EXTENDS
 /* Add for ignore adsp ssr request when not boot up. case 07444056 */
 	qcom_register_ssr_notifier("lpass", &adsp_ssr_nb);
