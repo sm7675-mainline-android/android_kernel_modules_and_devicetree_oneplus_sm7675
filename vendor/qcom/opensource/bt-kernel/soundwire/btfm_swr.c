@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 
@@ -38,13 +38,20 @@ int btfm_get_bt_soc_index(int chipset_ver)
 	switch (chipset_ver) {
 	case QCA_GANGES_SOC_ID_0100:
 	case QCA_GANGES_SOC_ID_0200:
+	case QCA_ORNE_SOC_ID_0100:
+	case QCA_COLOGNE_SOC_ID_0100:
 		return GANGES;
 	case QCA_EVROS_SOC_ID_0100:
+	case QCA_EVROS_SOC_ID_0101:
+	case QCA_EVROS_SOC_ID_0102:
+	case QCA_EVROS_SOC_ID_0103:
+	case QCA_EVROS_SOC_ID_0104:
+	case QCA_EVROS_SOC_ID_0105:
 	case QCA_EVROS_SOC_ID_0200:
 		return EVROS;
 	default:
-		BTFMSWR_ERR("no BT SOC id defined, returning EVROS");
-		return EVROS;
+		BTFMSWR_ERR("no BT SOC id defined, returning GANGES");
+		return GANGES;
 	}
 }
 
@@ -53,6 +60,7 @@ int btfm_swr_hw_init(void)
 	uint8_t dev_num = 0;
 	int ret = 0;
 	int chipset_ver;
+	uint8_t retry = 0;
 
 	BTFMSWR_DBG("");
 
@@ -72,15 +80,21 @@ int btfm_swr_hw_init(void)
 
 	// get logical address
 	/*
-	 * Add 5msec delay to provide sufficient time for
+	 * Add delay to provide sufficient time for
 	 * soundwire auto enumeration of slave devices as
 	 * per HW requirement.
 	 */
-	usleep_range(5000, 5010);
-	ret = swr_get_logical_dev_num(pbtfmswr->swr_slave, pbtfmswr->p_dai_port->ea,
-									&dev_num);
+	for ( ; retry < MAX_GET_DEV_NUM_RETRY; retry++) {
+		ret = swr_get_logical_dev_num(pbtfmswr->swr_slave,
+						pbtfmswr->p_dai_port->ea,
+						&dev_num);
+		if (ret == 0)
+			break;
+		usleep_range(2000, 2100);
+	}
 	if (ret) {
-		BTFMSWR_ERR("error while getting logical device number");
+		BTFMSWR_ERR("error getting logical device num after retry %u",
+				retry);
 		goto err;
 	}
 
@@ -219,7 +233,8 @@ static int btfm_swr_probe(struct swr_device *pdev)
 		goto register_err;
 	}
 
-	btfm_swr_class = class_create(THIS_MODULE, "btfmswr-dev");
+	//btfm_swr_class = class_create(THIS_MODULE, "btfmswr-dev");
+	btfm_swr_class = class_create("btfmswr-dev");
 	if (IS_ERR(btfm_swr_class)) {
 		BTFMSWR_ERR("%s: coudn't create class\n", __func__);
 		ret = -1;
@@ -285,4 +300,3 @@ module_exit(btfm_swr_exit);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("BTFM SoundWire Slave driver");
-

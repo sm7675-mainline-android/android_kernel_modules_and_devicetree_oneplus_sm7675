@@ -24,10 +24,6 @@
 
 static int bt_soc_enable_status;
 int btfm_feedback_ch_setting;
-//#ifdef OPLUS_ARCH_EXTENDS
-int oplus_bt_timeout_status = 0;
-int oplus_bt_init_err = 0;
-//#endif /* OPLUS_ARCH_EXTENDS */
 
 static int btfm_slim_codec_write(struct snd_soc_component *codec,
 			unsigned int reg, unsigned int value)
@@ -74,40 +70,10 @@ static int btfm_put_feedback_ch_setting(struct snd_kcontrol *kcontrol,
 	return 1;
 }
 
-//#ifdef OPLUS_ARCH_EXTENDS
-static int oplus_bt_get_timout_status(struct snd_kcontrol *kcontrol,
-					struct snd_ctl_elem_value *ucontrol)
-{
-	BTFMSLIM_INFO("oplus_bt_init_err = %d, oplus_bt_timeout_status = %d",
-		oplus_bt_init_err, oplus_bt_timeout_status);
-
-	if (oplus_bt_init_err < oplus_bt_timeout_status) {
-		ucontrol->value.integer.value[0] = oplus_bt_timeout_status;
-	} else {
-		ucontrol->value.integer.value[0] = oplus_bt_init_err;
-	}
-	return 1;
-}
-
-static int oplus_bt_put_timout_status(struct snd_kcontrol *kcontrol,
-					struct snd_ctl_elem_value *ucontrol)
-{
-	BTFMSLIM_INFO("%d", ucontrol->value.integer.value[0]);
-	oplus_bt_timeout_status = ucontrol->value.integer.value[0];
-	oplus_bt_init_err = ucontrol->value.integer.value[0];
-	return 1;
-}
-//#endif /* OPLUS_ARCH_EXTENDS */
-
 static const struct snd_kcontrol_new status_controls[] = {
 	SOC_SINGLE_EXT("BT SOC status", 0, 0, 1, 0,
 			btfm_soc_status_get,
 			btfm_soc_status_put),
-//#ifdef OPLUS_ARCH_EXTENDS
-	SOC_SINGLE_EXT("BT timeout status", 0, 0, 1000, 0,
-			oplus_bt_get_timout_status,
-			oplus_bt_put_timout_status),
-//#endif /* OPLUS_ARCH_EXTENDS */
 	SOC_SINGLE_EXT("BT set feedback channel", 0, 0, 1, 0,
 	btfm_get_feedback_ch_setting,
 	btfm_put_feedback_ch_setting)
@@ -147,7 +113,8 @@ static void btfm_slim_dai_shutdown(struct snd_pcm_substream *substream,
 	struct btfmslim_ch *ch;
 	uint8_t rxport, nchan = 1;
 
-	BTFMSLIM_DBG("dai->name: %s, dai->id: %d", dai->name, dai->id);
+	BTFMSLIM_DBG("dai->name: %s, dai->id: %d, dai->rate: %d", dai->name,
+		dai->id, dai->rate);
 
 	switch (dai->id) {
 	case BTFM_FM_SLIM_TX:
@@ -193,8 +160,6 @@ static int btfm_slim_dai_hw_params(struct snd_pcm_substream *substream,
 
 	btfmslim = snd_soc_component_get_drvdata(dai->component);
 	btfmslim->bps = params_width(params);
-	/* 6.18 removed snd_soc_dai.rate; cache it from hw_params instead. */
-	btfmslim->sample_rate = params_rate(params);
 	btfmslim->direction = substream->stream;
 	BTFMSLIM_DBG("dai->name = %s DAI-ID %x rate %d bps %d num_ch %d",
 		dai->name, dai->id, params_rate(params), params_width(params),
@@ -214,8 +179,11 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
 	btfmslim = snd_soc_component_get_drvdata(dai->component);
 	btfmslim->direction = substream->stream;
 	bt_soc_enable_status = 0;
-	BTFMSLIM_INFO("dai->name: %s, dai->id: %d, rate: %d direction: %d", dai->name,
-		dai->id, btfmslim->sample_rate, btfmslim->direction);
+	BTFMSLIM_INFO("dai->name: %s, dai->id: %d, dai->rate: %d direction: %d", dai->name,
+		dai->id, dai->rate, btfmslim->direction);
+
+	/* save sample rate */
+	btfmslim->sample_rate = dai->rate;
 
 	switch (dai->id) {
 	case BTFM_FM_SLIM_TX:
@@ -250,7 +218,7 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
 		return ret;
 	}
 
-	ret = btfm_slim_enable_ch(btfmslim, ch, rxport, btfmslim->sample_rate, nchan);
+	ret = btfm_slim_enable_ch(btfmslim, ch, rxport, dai->rate, nchan);
 
 	/* save the enable channel status */
 	if (ret == 0)
@@ -264,9 +232,15 @@ static int btfm_slim_dai_prepare(struct snd_pcm_substream *substream,
 }
 
 /* This function will be called once during boot up */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static int btfm_slim_dai_set_channel_map(struct snd_soc_dai *dai,
 				unsigned int tx_num, const unsigned int *tx_slot,
 				unsigned int rx_num, const unsigned int *rx_slot)
+#else
+static int btfm_slim_dai_set_channel_map(struct snd_soc_dai *dai,
+				unsigned int tx_num, unsigned int *tx_slot,
+				unsigned int rx_num, unsigned int *rx_slot)
+#endif
 {
 	int ret = 0, i;
 	struct btfmslim *btfmslim = snd_soc_component_get_drvdata(dai->component);
@@ -290,7 +264,7 @@ static int btfm_slim_dai_set_channel_map(struct snd_soc_dai *dai,
 		/* Set Rx Channel number from machine driver and
 		 * get channel handler from slimbus driver
 		*/
-		rx_chs->ch = *(const uint8_t *)(rx_slot + i);
+		rx_chs->ch = *(uint8_t *)(rx_slot + i);
 		BTFMSLIM_DBG("    %d\t%s\t%d\t%d\t", rx_chs->id,
 			rx_chs->name, rx_chs->port, rx_chs->ch);
 	}
@@ -301,17 +275,22 @@ static int btfm_slim_dai_set_channel_map(struct snd_soc_dai *dai,
 		/* Set Tx Channel number from machine driver and
 		 * get channel handler from slimbus driver
 		*/
-		tx_chs->ch = *(const uint8_t *)(tx_slot + i);
+		tx_chs->ch = *(uint8_t *)(tx_slot + i);
 	BTFMSLIM_DBG("    %d\t%s\t%d\t%d\t", tx_chs->id,
 			tx_chs->name, tx_chs->port, tx_chs->ch);
 	}
 
 	return ret;
 }
-
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 static int btfm_slim_dai_get_channel_map(const struct snd_soc_dai *dai,
 				 unsigned int *tx_num, unsigned int *tx_slot,
 				 unsigned int *rx_num, unsigned int *rx_slot)
+#else
+static int btfm_slim_dai_get_channel_map(struct snd_soc_dai *dai,
+				 unsigned int *tx_num, unsigned int *tx_slot,
+				 unsigned int *rx_num, unsigned int *rx_slot)
+#endif
 {
 	int i, ret = -EINVAL, *slot = NULL, j = 0, num = 1;
 	struct btfmslim *btfmslim = snd_soc_component_get_drvdata(dai->component);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021, 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021, 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/init.h>
@@ -196,7 +196,8 @@ void btfm_get_sampling_rate(uint32_t *sampling_rate)
 
 	if (usecase_codec == LC3_VOICE ||
 	    usecase_codec == APTX_AD_SPEECH ||
-	    usecase_codec == LC3 || usecase_codec == APTX_AD_R4) {
+	    usecase_codec == LC3 || usecase_codec == APTX_AD_R4 ||
+	    usecase_codec == RVP) {
 		*sampling_rate = 96000;
 	}
 
@@ -269,9 +270,15 @@ static int btfm_slim_dai_prepare(void *dai, uint32_t sampling_rate, uint32_t dir
 }
 
 /* This function will be called once during boot up */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+static int btfm_slim_dai_set_channel_map(void *dai,
+				unsigned int tx_num, const unsigned int *tx_slot,
+				unsigned int rx_num, const unsigned int *rx_slot)
+#else
 static int btfm_slim_dai_set_channel_map(void *dai,
 				unsigned int tx_num, unsigned int *tx_slot,
 				unsigned int rx_num, unsigned int *rx_slot)
+#endif
 {
 
 	struct hwep_data *hwep_info = (struct hwep_data *)dai;
@@ -316,9 +323,15 @@ static int btfm_slim_dai_set_channel_map(void *dai,
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+static int btfm_slim_dai_get_channel_map(const void *dai,
+				 unsigned int *tx_num, unsigned int *tx_slot,
+				 unsigned int *rx_num, unsigned int *rx_slot, int id)
+#else
 static int btfm_slim_dai_get_channel_map(void *dai,
 				 unsigned int *tx_num, unsigned int *tx_slot,
 				 unsigned int *rx_num, unsigned int *rx_slot, int id)
+#endif
 {
 
 	struct hwep_data *hwep_info = (struct hwep_data *)dai;
@@ -514,7 +527,7 @@ int btfm_slim_register_hw_ep(struct btfmslim *btfm_slim)
 
 	/* Copy EP device parameters as intercations will be on the same device */
 	hwep_info->dev = dev;
-	strlcpy(hwep_info->driver_name, BTFMSLIM_DEV_NAME, DEVICE_NAME_MAX_LEN);
+	strscpy(hwep_info->driver_name, BTFMSLIM_DEV_NAME, DEVICE_NAME_MAX_LEN);
 	hwep_info->drv = &btfmslim_hw_driver;
 	hwep_info->dai_drv = btfmslim_dai_driver;
 	hwep_info->num_dai = ARRAY_SIZE(btfmslim_dai_driver);

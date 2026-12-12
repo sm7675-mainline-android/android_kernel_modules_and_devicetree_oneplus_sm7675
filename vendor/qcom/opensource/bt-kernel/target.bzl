@@ -7,20 +7,45 @@ def define_pineapple():
             "btpower",
             "bt_fm_slim",
             "radio-i2c-rtc6226-qca",
-            # "btfm_slim_codec",
         ],
         config_options = [
             "CONFIG_MSM_BT_POWER",
             "CONFIG_BTFM_SLIM",
             "CONFIG_I2C_RTC6226_QCA",
-            # "CONFIG_SLIM_BTFM_CODEC",
-            "CONFIG_BT_HW_SECURE_DISABLE",
+            "CONFIG_FMD_ENABLE",
+            #"CONFIG_BT_HW_SECURE_DISABLE",
         ]
     )
 
-def define_blair():
+def define_sun():
     define_bt_modules(
-        target = "blair",
+        target = "sun",
+        modules = [
+            "btpower",
+            "radio-i2c-rtc6226-qca",
+            "btfm_slim_codec",
+            "btfmcodec",
+            "bt_fm_swr",
+            "spi_cnss_proto",
+            "thqspi_proto",
+         ],
+         config_options = [
+             "CONFIG_MSM_BT_POWER",
+             "CONFIG_I2C_RTC6226_QCA",
+             "CONFIG_SLIM_BTFM_CODEC",
+             "CONFIG_BTFM_CODEC",
+           #  "CONFIG_BT_HW_SECURE_DISABLE",
+             "CONFIG_BTFM_SWR",
+	     "CONFIG_FMD_ENABLE",
+            "CONFIG_BTFM_SWR",
+            "CONFIG_SPI_CNSS_PROTO",
+             "CONFIG_THQSPI_PROTO",
+        ]
+    )
+
+def define_parrot():
+    define_bt_modules(
+        target = "parrot66",
         modules = [
             "btpower",
             "bt_fm_slim",
@@ -30,54 +55,31 @@ def define_blair():
             "CONFIG_MSM_BT_POWER",
             "CONFIG_BTFM_SLIM",
             "CONFIG_I2C_RTC6226_QCA",
-            "CONFIG_BT_HW_SECURE_DISABLE",
+            #"CONFIG_BT_HW_SECURE_DISABLE",
         ]
     )
 
-def define_pitti():
+def define_canoe():
     define_bt_modules(
-	target = "pitti",
-	modules = [
-	    "btpower",
-	    "bt_fm_slim",
-	    "radio-i2c-rtc6226-qca",
-	],
-	config_options = [
-	    "CONFIG_MSM_BT_POWER",
-	    "CONFIG_BTFM_SLIM",
-	    "CONFIG_I2C_RTC6226_QCA",
-	    "CONFIG_BT_HW_SECURE_DISABLE",
-	]
-   )
-
-def define_niobe():
-    define_bt_modules(
-	target = "niobe",
-	modules = [
-	    "btpower",
-	    "bt_fm_slim",
-	    "radio-i2c-rtc6226-qca",
-	],
-	config_options = [
-	    "CONFIG_MSM_BT_POWER",
-	    "CONFIG_BTFM_SLIM",
-	    "CONFIG_I2C_RTC6226_QCA",
-	    "CONFIG_BT_HW_SECURE_DISABLE",
-	]
-   )
-
-def define_anorak61():
-    define_bt_modules(
-	target = "anorak61",
-	modules = [
-	    "btpower",
-	    "bt_fm_slim",
-	    "radio-i2c-rtc6226-qca",
-	],
-	config_options = [
-	    "CONFIG_MSM_BT_POWER",
-	    "CONFIG_BTFM_SLIM",
-	    "CONFIG_I2C_RTC6226_QCA",
-	    "CONFIG_BT_HW_SECURE_DISABLE",
-	]
-   )
+        target = "canoe",
+        modules = [
+            "btpower",
+            "radio-i2c-rtc6226-qca",
+            "btfm_slim_codec",
+            "btfmcodec",
+            "bt_fm_swr",
+            "spi_cnss_proto",
+            "thqspi_proto",
+         ],
+         config_options = [
+             "CONFIG_MSM_BT_POWER",
+             "CONFIG_I2C_RTC6226_QCA",
+             "CONFIG_SLIM_BTFM_CODEC",
+             "CONFIG_BTFM_CODEC",
+           #  "CONFIG_BT_HW_SECURE_DISABLE",
+             "CONFIG_BTFM_SWR",
+             "CONFIG_FMD_ENABLE",
+             "CONFIG_SPI_CNSS_PROTO",
+             "CONFIG_THQSPI_PROTO",
+        ]
+    )

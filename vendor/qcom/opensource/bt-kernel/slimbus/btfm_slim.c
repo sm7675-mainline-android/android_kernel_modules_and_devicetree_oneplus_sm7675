@@ -94,28 +94,6 @@ int btfm_slim_read(struct btfmslim *btfmslim, uint32_t reg, uint8_t pgd)
 	return ret;
 }
 
-//#ifdef OPLUS_ARCH_EXTENDS
-extern int oplus_bt_timeout_status;
-extern int oplus_bt_init_err;
-//#endif /* OPLUS_ARCH_EXTENDS */
-
-/*
- * slim_stream_unprepare() disconnects and frees the stream ports together.
- * Defer the disconnect-only call until the final unprepare step.
- */
-static int btfm_slim_stream_unprepare(struct slim_stream_runtime *stream,
-				      bool disconnect_ports,
-				      bool is_session_completed)
-{
-	if (!stream)
-		return -EINVAL;
-
-	if (disconnect_ports && !is_session_completed)
-		return 0;
-
-	return slim_stream_unprepare(stream);
-}
-
 int btfm_slim_enable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 	uint8_t rxport, uint32_t rates, uint8_t nchan)
 {
@@ -182,9 +160,6 @@ int btfm_slim_enable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 		goto error;
 	}
 
-//#ifdef OPLUS_ARCH_EXTENDS
-	oplus_bt_timeout_status = 0;
-//#endif /* OPLUS_ARCH_EXTENDS */
 	if (ret == 0)
 		btfm_num_ports_open++;
 	BTFMSLIM_INFO("btfm_num_ports_open: %d", btfm_num_ports_open);
@@ -194,12 +169,6 @@ error:
 			ret, btfm_num_ports_open);
 	kfree(chan->dai.sconfig.chs);
 	chan->dai.sconfig.chs = NULL;
-//#ifdef OPLUS_ARCH_EXTENDS
-	if (ret == -ETIMEDOUT && oplus_bt_timeout_status < 1000) {
-		oplus_bt_timeout_status++;
-		BTFMSLIM_ERR("ret = %d, oplus_bt_timeout_status %d", ret, oplus_bt_timeout_status);
-	}
-//#endif /* OPLUS_ARCH_EXTENDS */
 	return ret;
 }
 
@@ -222,7 +191,7 @@ int btfm_slim_disable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 		btfmslim->sample_rate == 88200)) {
 		BTFMSLIM_INFO("disconnecting the ports, removing the channel");
 		/* disconnect the ports of the stream */
-		ret = btfm_slim_stream_unprepare(ch->dai.sruntime,
+		ret = slim_stream_unprepare_disconnect_port(ch->dai.sruntime,
 				true, false);
 		if (ret != 0)
 			BTFMSLIM_ERR("slim_stream_unprepare failed %d", ret);
@@ -233,7 +202,7 @@ int btfm_slim_disable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 		BTFMSLIM_ERR("slim_stream_disable failed returned val = %d", ret);
 		if ((btfmslim->sample_rate != 44100) && (btfmslim->sample_rate != 88200)) {
 			/* disconnect the ports of the stream */
-			ret = btfm_slim_stream_unprepare(ch->dai.sruntime,
+			ret = slim_stream_unprepare_disconnect_port(ch->dai.sruntime,
 					true, false);
 			if (ret != 0)
 				BTFMSLIM_ERR("slim_stream_unprepare failed %d", ret);
@@ -241,7 +210,7 @@ int btfm_slim_disable_ch(struct btfmslim *btfmslim, struct btfmslim_ch *ch,
 	}
 
 	/* free the ports allocated to the stream */
-	ret = btfm_slim_stream_unprepare(ch->dai.sruntime, false, true);
+	ret = slim_stream_unprepare_disconnect_port(ch->dai.sruntime, false, true);
 	if (ret != 0)
 		BTFMSLIM_ERR("slim_stream_unprepare failed returned val = %d", ret);
 
@@ -518,16 +487,7 @@ int btfm_slim_hw_init(struct btfmslim *btfmslim)
 	 * enabled status
 	 */
 	btfmslim->enabled = 1;
-//#ifdef OPLUS_ARCH_EXTENDS
-	oplus_bt_init_err = 0;
-//#endif /* OPLUS_ARCH_EXTENDS */
 error:
-//#ifdef OPLUS_ARCH_EXTENDS
-	if (ret == -ETIMEDOUT && oplus_bt_init_err < 1000) {
-		oplus_bt_init_err++;
-		BTFMSLIM_ERR("ret = %d, oplus_bt_init_err %d", ret, oplus_bt_init_err);
-	}
-//#endif /* OPLUS_ARCH_EXTENDS */
 	mutex_unlock(&btfmslim->io_lock);
 	return ret;
 }
@@ -714,7 +674,7 @@ static int btfm_slim_probe(struct slim_device *slim)
 		goto register_err;
 	}
 
-	btfm_slim_class = class_create(THIS_MODULE, "btfmslim-dev");
+	btfm_slim_class = class_create("btfmslim-dev");
 	if (IS_ERR(btfm_slim_class)) {
 		BTFMSLIM_ERR("%s: coudn't create class\n", __func__);
 		ret = -1;

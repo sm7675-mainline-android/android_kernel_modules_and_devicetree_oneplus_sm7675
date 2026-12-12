@@ -9,4 +9,3 @@ config BTFM_SWR
 
 		Say Y here to compile support for Bluetooth/FM soundwire slave driver
 		into the kernel or say M to compile as a module.
-

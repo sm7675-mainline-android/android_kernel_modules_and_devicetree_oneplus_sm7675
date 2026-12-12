@@ -106,12 +106,13 @@
  *                Improves RDS reception significantly
  * 2018-02-01	LG Electronics, Inc.
  * 2018-08-19   Richwave Technology Co.Ltd
- * Copyright (c) 2021 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 /* kernel includes */
 #include <linux/delay.h>
 #include <linux/i2c.h>
+#include <linux/version.h>
 #include "radio-rtc6226.h"
 /**************************************************************************
  * Module Parameters
@@ -2074,7 +2075,7 @@ static int rtc6226_vidioc_g_audio(struct file *file, void *priv,
 {
 	/* driver constants */
 	audio->index = 0;
-	strlcpy(audio->name, "Radio", sizeof(audio->name));
+	strscpy(audio->name, "Radio", sizeof(audio->name));
 	audio->capability = V4L2_AUDCAP_STEREO;
 	audio->mode = 0;
 
@@ -2103,7 +2104,7 @@ static int rtc6226_vidioc_g_tuner(struct file *file, void *priv,
 		goto done;
 
 	/* driver constants */
-	strlcpy(tuner->name, "FM", sizeof(tuner->name));
+	strscpy(tuner->name, "FM", sizeof(tuner->name));
 	tuner->type = V4L2_TUNER_RADIO;
 	tuner->capability = V4L2_TUNER_CAP_LOW | V4L2_TUNER_CAP_STEREO |
 		V4L2_TUNER_CAP_RDS | V4L2_TUNER_CAP_RDS_BLOCK_IO;
@@ -2327,6 +2328,9 @@ static const struct v4l2_file_operations rtc6226_fops = {
  * rtc6226_ioctl_ops - video device ioctl operations
  */
 /* static */
+/* Define ioctl operations based on kernel version */
+/* For kernel versions before 6.15.0 - include all operations */
+#if (KERNEL_VERSION(6, 15, 0) > LINUX_VERSION_CODE)
 const struct v4l2_ioctl_ops rtc6226_ioctl_ops = {
 	.vidioc_querycap            =   rtc6226_vidioc_querycap,
 	.vidioc_g_audio             =   rtc6226_vidioc_g_audio,
@@ -2339,6 +2343,20 @@ const struct v4l2_ioctl_ops rtc6226_ioctl_ops = {
 	.vidioc_s_hw_freq_seek      =   rtc6226_vidioc_s_hw_freq_seek,
 	.vidioc_dqbuf               =   rtc6226_vidioc_dqbuf,
 };
+/* Reduced set of ioctl operations for kernel version 6.15 */
+/* Note: vidioc_g_ctrl and vidioc_s_ctrl operations are removed as they are deprecated in newer kernel */
+#else
+const struct v4l2_ioctl_ops rtc6226_ioctl_ops = {
+	.vidioc_querycap            =   rtc6226_vidioc_querycap,
+	.vidioc_g_audio             =   rtc6226_vidioc_g_audio,
+	.vidioc_g_tuner             =   rtc6226_vidioc_g_tuner,
+	.vidioc_s_tuner             =   rtc6226_vidioc_s_tuner,
+	.vidioc_g_frequency         =   rtc6226_vidioc_g_frequency,
+	.vidioc_s_frequency         =   rtc6226_vidioc_s_frequency,
+	.vidioc_s_hw_freq_seek      =   rtc6226_vidioc_s_hw_freq_seek,
+	.vidioc_dqbuf               =   rtc6226_vidioc_dqbuf,
+};
+#endif
 
 /*
  * rtc6226_viddev_template - video device interface
