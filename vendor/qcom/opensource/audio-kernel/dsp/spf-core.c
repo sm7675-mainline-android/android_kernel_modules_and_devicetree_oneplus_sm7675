@@ -34,6 +34,7 @@
 #define APM_MODULE_INSTANCE_ID   0x00000001
 #define GPR_SVC_ADSP_CORE 0x3
 #define ADD_CHILD_DEVICES_APM_TIMEOUT_MS 300000
+#define ADD_CHILD_DEVICES_RETRY_MS 250
 
 struct spf_core {
 	struct gpr_device *adev;
@@ -48,7 +49,9 @@ struct spf_core_private {
 	struct mutex lock;
         struct spf_core *spf_core_drv;
         bool is_initial_boot;
-        struct work_struct add_chld_dev_work;
+	struct delayed_work add_chld_dev_work;
+	unsigned long add_chld_dev_deadline;
+	int last_q6_state;
 };
 
 static struct spf_core_private *spf_core_priv;
@@ -118,7 +121,7 @@ static int spf_core_callback(struct gpr_device *adev, void *data)
 static bool __spf_core_is_apm_ready(struct spf_core *core)
 {
 	struct gpr_device *adev = core->adev;
-	struct gpr_pkt pkt;
+	struct gpr_pkt pkt = {};
 	int rc;
 	bool ret = false;
 
@@ -132,10 +135,13 @@ static bool __spf_core_is_apm_ready(struct spf_core *core)
 	pkt.hdr.src_domain_id = GPR_IDS_DOMAIN_ID_APPS_V;
 	pkt.hdr.opcode = APM_CMD_GET_SPF_STATE;
 
-	dev_err_ratelimited(spf_core_priv->dev, "%s: send_command ret\n", __func__);
+	dev_dbg(spf_core_priv->dev, "%s: querying APM state\n", __func__);
 
 	rc = gpr_send_pkt(adev, &pkt);
 	if (rc < 0) {
+		dev_err_ratelimited(spf_core_priv->dev,
+			"%s: APM query failed rc=%d q6_state=%d\n",
+			__func__, rc, gpr_get_q6_state());
 		ret = false;
 		goto done;
 	}
@@ -299,8 +305,12 @@ static int spf_core_probe(struct gpr_device *adev)
 	core->adev = adev;
 	init_waitqueue_head(&core->wait);
 	spf_core_priv->spf_core_drv = core;
-	if (spf_core_priv->is_initial_boot)
-		schedule_work(&spf_core_priv->add_chld_dev_work);
+	if (spf_core_priv->is_initial_boot) {
+		spf_core_priv->add_chld_dev_deadline = jiffies +
+			msecs_to_jiffies(ADD_CHILD_DEVICES_APM_TIMEOUT_MS);
+		spf_core_priv->last_q6_state = -1;
+		schedule_delayed_work(&spf_core_priv->add_chld_dev_work, 0);
+	}
 	mutex_unlock(&spf_core_priv->lock);
 
 	return 0;
@@ -313,6 +323,7 @@ static int spf_core_exit(struct gpr_device *adev)
 		pr_err("%s: spf_core platform probe not yet done\n", __func__);
 		return -1;
 	}
+	cancel_delayed_work_sync(&spf_core_priv->add_chld_dev_work);
 	mutex_lock(&spf_core_priv->lock);
 	spf_core_priv->spf_core_drv = NULL;
 	kfree(core);
@@ -338,25 +349,38 @@ static struct gpr_driver qcom_spf_core_driver = {
 
 static void spf_core_add_child_devices(struct work_struct *work)
 {
+	struct spf_core_private *priv = container_of(to_delayed_work(work),
+			struct spf_core_private, add_chld_dev_work);
+	int q6_state = gpr_get_q6_state();
 	int ret;
-        pr_err("%s:enumarate machine driver\n", __func__);
 
-	if (spf_core_is_apm_ready(ADD_CHILD_DEVICES_APM_TIMEOUT_MS)) {
-		dev_err(spf_core_priv->dev, "%s: apm is up\n",
-			__func__);
-	} else {
-		dev_err(spf_core_priv->dev, "%s: apm is not up\n",
-			__func__);
+	if (priv->last_q6_state != q6_state) {
+		dev_info(priv->dev, "audio children waiting: q6_state=%d\n",
+			 q6_state);
+		priv->last_q6_state = q6_state;
+	}
+
+	if (q6_state != GPR_SUBSYS_LOADED || !spf_core_is_apm_ready(0)) {
+		if (time_after_eq(jiffies, priv->add_chld_dev_deadline)) {
+			dev_err(priv->dev,
+				"audio children timed out: APM unavailable q6_state=%d\n",
+				q6_state);
+			return;
+		}
+		schedule_delayed_work(&priv->add_chld_dev_work,
+				msecs_to_jiffies(ADD_CHILD_DEVICES_RETRY_MS));
 		return;
 	}
 
-	ret = of_platform_populate(spf_core_priv->dev->of_node,
-			NULL, NULL, spf_core_priv->dev);
+	dev_info(priv->dev, "APM ready: populating audio children\n");
+	ret = of_platform_populate(priv->dev->of_node, NULL, NULL, priv->dev);
 	if (ret)
-		dev_err(spf_core_priv->dev, "%s: failed to add child nodes, ret=%d\n",
+		dev_err(priv->dev, "%s: failed to add child nodes, ret=%d\n",
 			__func__, ret);
+	else
+		dev_info(priv->dev, "audio children populated\n");
 
-        spf_core_priv->is_initial_boot = false;
+	priv->is_initial_boot = false;
 
 }
 
@@ -373,7 +397,8 @@ static int spf_core_platform_driver_probe(struct platform_device *pdev)
 
 	mutex_init(&spf_core_priv->lock);
 
-	INIT_WORK(&spf_core_priv->add_chld_dev_work, spf_core_add_child_devices);
+	INIT_DELAYED_WORK(&spf_core_priv->add_chld_dev_work,
+			  spf_core_add_child_devices);
 
 	spf_core_priv->is_initial_boot = true;
 	ret = gpr_driver_register(&qcom_spf_core_driver);
@@ -404,6 +429,7 @@ static int spf_core_platform_driver_remove(struct platform_device *pdev)
 {
 	//snd_event_client_deregister(&pdev->dev);
         gpr_driver_unregister(&qcom_spf_core_driver);
+	cancel_delayed_work_sync(&spf_core_priv->add_chld_dev_work);
 	spf_core_priv = NULL;
 	digital_cdc_rsc_mgr_exit();
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0)
