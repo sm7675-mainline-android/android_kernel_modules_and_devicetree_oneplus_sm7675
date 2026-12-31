@@ -1751,7 +1751,7 @@ static int _sde_encoder_rsc_client_update_vsync_wait(
 			ret = sde_encoder_wait_for_event(drm_enc,
 					MSM_ENC_VBLANK);
 		else
-			drm_wait_one_vblank(drm_enc->dev, pipe);
+			ret = drm_crtc_wait_one_vblank(primary_crtc);
 
 		if (ret) {
 			SDE_ERROR_ENC(sde_enc,

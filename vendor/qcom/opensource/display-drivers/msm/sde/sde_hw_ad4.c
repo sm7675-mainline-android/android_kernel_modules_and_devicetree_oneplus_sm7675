@@ -3,6 +3,7 @@
  * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
  */
 #include <drm/msm_drm_pp.h>
+#include <drm/drm_print.h>
 #include "sde_hw_catalog.h"
 #include "sde_hw_util.h"
 #include "sde_hw_mdss.h"

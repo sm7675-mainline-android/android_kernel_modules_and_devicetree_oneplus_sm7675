@@ -5,6 +5,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/atomic.h>
 #include <linux/slab.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
@@ -87,6 +88,7 @@ static bool is_pd_with_guesture = false;
 static int panel_esd_check_failed = 0;
 static int tp_irq = 0;
 int dsi_cmd_set_type_status;
+static atomic_t dsi_reset_gpio_debugged = ATOMIC_INIT(0);
 
 /* use to send panel event notification, and you can user "panel->name" to judge primary/secondary panel */
 #define OPLUS_PANEL_EVENT_NOTIFY(tp_index, event_type, data) { \
@@ -174,12 +176,26 @@ static int dsi_panel_vreg_put(struct dsi_panel *panel)
 static int dsi_panel_gpio_request(struct dsi_panel *panel)
 {
 	int rc = 0;
+	int retry;
 	struct dsi_panel_reset_config *r_config = &panel->reset_config;
 
 	if (gpio_is_valid(r_config->reset_gpio)) {
-		rc = gpio_request(r_config->reset_gpio, "reset_gpio");
+		for (retry = 0; retry < 3; retry++) {
+			rc = gpio_request(r_config->reset_gpio, "reset_gpio");
+			if (rc != -EBUSY || retry == 2)
+				break;
+			usleep_range(1000 << retry, 1500 << retry);
+		}
 		if (rc) {
 			DSI_ERR("request for reset_gpio failed, rc=%d\n", rc);
+			if (atomic_cmpxchg(&dsi_reset_gpio_debugged, 0, 1) == 0)
+				DSI_ERR("reset GPIO diagnostic: panel=%s type=%s gpio=%d value=%d\n",
+					panel->name, panel->type, r_config->reset_gpio,
+					gpio_get_value_cansleep(r_config->reset_gpio));
+			if (rc == -EBUSY) {
+				DSI_INFO("reset GPIO remains busy; deferring panel probe\n");
+				rc = -EPROBE_DEFER;
+			}
 #if defined(CONFIG_PXLW_IRIS)
 			if (iris_is_chip_supported()) {
 				if (!strcmp(panel->type, "primary"))
@@ -4930,8 +4946,14 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	}
 
 	panel->power_mode = SDE_MODE_DPMS_OFF;
-	drm_panel_init(&panel->drm_panel, &panel->mipi_device.dev,
-			NULL, DRM_MODE_CONNECTOR_DSI);
+	panel->drm_panel.container = panel;
+	kref_init(&panel->drm_panel.refcount);
+	INIT_LIST_HEAD(&panel->drm_panel.list);
+	INIT_LIST_HEAD(&panel->drm_panel.followers);
+	mutex_init(&panel->drm_panel.follower_lock);
+	panel->drm_panel.dev = &panel->mipi_device.dev;
+	panel->drm_panel.funcs = NULL;
+	panel->drm_panel.connector_type = DRM_MODE_CONNECTOR_DSI;
 	panel->mipi_device.dev.of_node = of_node;
 
 	drm_panel_add(&panel->drm_panel);
@@ -4956,7 +4978,7 @@ void dsi_panel_put(struct dsi_panel *panel)
 	dsi_panel_esd_config_deinit(&panel->esd_config);
 
 	kfree(panel->avr_caps.avr_step_fps_list);
-	kfree(panel);
+	drm_panel_put(&panel->drm_panel);
 }
 
 int dsi_panel_drv_init(struct dsi_panel *panel,
@@ -4969,6 +4991,9 @@ int dsi_panel_drv_init(struct dsi_panel *panel,
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+
+	if (panel->drv_initialized)
+		return 0;
 
 	mutex_lock(&panel->panel_lock);
 
@@ -5014,6 +5039,8 @@ int dsi_panel_drv_init(struct dsi_panel *panel,
 		goto error_gpio_release;
 	}
 
+	panel->drv_initialized = true;
+
 	goto exit;
 
 error_gpio_release:
@@ -5033,6 +5060,9 @@ int dsi_panel_drv_deinit(struct dsi_panel *panel)
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
+
+	if (!panel->drv_initialized)
+		return 0;
 
 	mutex_lock(&panel->panel_lock);
 
@@ -5056,6 +5086,7 @@ int dsi_panel_drv_deinit(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to put regs, rc=%d\n", panel->name, rc);
 
 	panel->host = NULL;
+	panel->drv_initialized = false;
 	memset(&panel->mipi_device, 0x0, sizeof(panel->mipi_device));
 
 	mutex_unlock(&panel->panel_lock);

@@ -5,6 +5,7 @@
  */
 
 #include <drm/drm_atomic_helper.h>
+#include <drm/drm_atomic_state_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_crtc.h>
 
@@ -75,7 +76,8 @@ static int dp_bridge_attach(struct drm_bridge *dp_bridge,
 	return 0;
 }
 
-static void dp_bridge_pre_enable(struct drm_bridge *drm_bridge)
+static void dp_bridge_pre_enable(struct drm_bridge *drm_bridge,
+				 struct drm_atomic_commit *state)
 {
 	int rc = 0;
 	struct dp_bridge *bridge;
@@ -123,7 +125,8 @@ static void dp_bridge_pre_enable(struct drm_bridge *drm_bridge)
 		       bridge->id, rc);
 }
 
-static void dp_bridge_enable(struct drm_bridge *drm_bridge)
+static void dp_bridge_enable(struct drm_bridge *drm_bridge,
+			     struct drm_atomic_commit *state)
 {
 	int rc = 0;
 	struct dp_bridge *bridge;
@@ -153,7 +156,8 @@ static void dp_bridge_enable(struct drm_bridge *drm_bridge)
 		       bridge->id, rc);
 }
 
-static void dp_bridge_disable(struct drm_bridge *drm_bridge)
+static void dp_bridge_disable(struct drm_bridge *drm_bridge,
+			      struct drm_atomic_commit *state)
 {
 	int rc = 0;
 	struct dp_bridge *bridge;
@@ -192,7 +196,8 @@ static void dp_bridge_disable(struct drm_bridge *drm_bridge)
 	}
 }
 
-static void dp_bridge_post_disable(struct drm_bridge *drm_bridge)
+static void dp_bridge_post_disable(struct drm_bridge *drm_bridge,
+				   struct drm_atomic_commit *state)
 {
 	int rc = 0;
 	struct dp_bridge *bridge;
@@ -302,10 +307,13 @@ end:
 static const struct drm_bridge_funcs dp_bridge_ops = {
 	.attach       = dp_bridge_attach,
 	.mode_fixup   = dp_bridge_mode_fixup,
-	.pre_enable   = dp_bridge_pre_enable,
-	.enable       = dp_bridge_enable,
-	.disable      = dp_bridge_disable,
-	.post_disable = dp_bridge_post_disable,
+	.atomic_pre_enable = dp_bridge_pre_enable,
+	.atomic_enable = dp_bridge_enable,
+	.atomic_disable = dp_bridge_disable,
+	.atomic_post_disable = dp_bridge_post_disable,
+	.atomic_create_state = drm_atomic_helper_bridge_create_state,
+	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
 	.mode_set     = dp_bridge_mode_set,
 };
 
@@ -563,7 +571,7 @@ void dp_connector_post_open(struct drm_connector *connector, void *display)
 
 int dp_connector_atomic_check(struct drm_connector *connector,
 	void *display,
-	struct drm_atomic_state *a_state)
+	struct drm_atomic_commit *a_state)
 {
 	struct sde_connector *sde_conn;
 	struct drm_connector_state *old_state;

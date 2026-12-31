@@ -3031,9 +3031,72 @@ end:
  */
 static int dsi_display_parse_boot_display_selection(void)
 {
+	static const struct {
+		const char *name;
+		char *value;
+	} boot_params[] = {
+		{ "msm_drm.dsi_display0=", dsi_display_primary },
+		{ "msm_drm.dsi_display1=", dsi_display_secondary },
+	};
+	struct device_node *chosen;
+	const char *bootargs;
+	const char *cursor;
+	const char *match;
+	const char *value;
+	const char *end;
+	int bootargs_len;
+	size_t value_len;
+	int index;
 	char *pos = NULL;
 	char disp_buf[MAX_CMDLINE_PARAM_LEN] = {'\0'};
 	int i, j;
+
+	chosen = of_find_node_by_path("/chosen");
+	if (chosen) {
+		bootargs = of_get_property(chosen, "bootargs", &bootargs_len);
+		if (bootargs && bootargs_len > 0) {
+			for (index = 0; index < ARRAY_SIZE(boot_params); index++) {
+				cursor = bootargs;
+				while (cursor < bootargs + bootargs_len) {
+					match = strnstr(cursor, boot_params[index].name,
+						bootargs + bootargs_len - cursor);
+					if (!match)
+						break;
+
+					if (match != bootargs && match[-1] != ' ' &&
+					    match[-1] != '\t') {
+						cursor = match + strlen(boot_params[index].name);
+						continue;
+					}
+
+					value = match + strlen(boot_params[index].name);
+					end = value;
+					while (end < bootargs + bootargs_len && *end &&
+					       *end != ' ' && *end != '\t')
+						end++;
+
+					value_len = end - value;
+					if (value_len >= MAX_CMDLINE_PARAM_LEN) {
+						DSI_ERR("chosen boot parameter %s is too long\n",
+							boot_params[index].name);
+						break;
+					}
+					if (!value_len) {
+						DSI_INFO("ignoring empty %s from /chosen/bootargs\n",
+							boot_params[index].name);
+						break;
+					}
+
+					memcpy(boot_params[index].value, value, value_len);
+					boot_params[index].value[value_len] = '\0';
+					DSI_INFO("restored %s from /chosen/bootargs\n",
+						 boot_params[index].name);
+					break;
+				}
+			}
+		}
+		of_node_put(chosen);
+	}
 
 	for (i = 0; i < MAX_DSI_ACTIVE_DISPLAY; i++) {
 		strlcpy(disp_buf, boot_displays[i].boot_param,
@@ -6181,6 +6244,7 @@ static int dsi_display_bind(struct device *dev,
 	struct dsi_display *display;
 	struct dsi_clk_info info;
 	void *handle = NULL;
+	bool panel_drv_initialized = false;
 	struct platform_device *pdev = to_platform_device(dev);
 	char *client1 = "dsi_clk_client";
 	char *client2 = "mdp_event_client";
@@ -6341,6 +6405,7 @@ static int dsi_display_bind(struct device *dev,
 			       display->name, rc);
 		goto error_host_deinit;
 	}
+	panel_drv_initialized = true;
 
 	DSI_INFO("Successfully bind display panel '%s %s'\n", display->name,
 			display->panel->te_using_watchdog_timer ? "as sim panel" : "");
@@ -6357,7 +6422,7 @@ static int dsi_display_bind(struct device *dev,
 		if (rc) {
 			DSI_ERR("[%s] failed to set phy clk freq, rc=%d\n",
 					display->name, rc);
-			goto error;
+			goto error_host_deinit;
 		}
 	}
 
@@ -6376,6 +6441,8 @@ static int dsi_display_bind(struct device *dev,
 	goto error;
 
 error_host_deinit:
+	if (panel_drv_initialized)
+		(void)dsi_panel_drv_deinit(display->panel);
 	(void)dsi_display_mipi_host_deinit(display);
 error_clk_client_deinit:
 	(void)dsi_deregister_clk_handle(display->dsi_clk_handle);
@@ -6424,6 +6491,12 @@ static void dsi_display_unbind(struct device *dev,
 	oplus_display_private_api_exit();
 #endif /* OPLUS_FEATURE_DISPLAY */
 	mutex_lock(&display->display_lock);
+
+	if (display->panel)
+		rc = dsi_panel_drv_deinit(display->panel);
+	if (rc)
+		DSI_ERR("[%s] failed to deinit panel driver, rc=%d\n",
+			display->name, rc);
 
 	rc = dsi_display_mipi_host_deinit(display);
 	if (rc)
@@ -6936,7 +7009,7 @@ static enum drm_mode_status dsi_display_drm_ext_mode_valid(
 
 static int dsi_display_drm_ext_atomic_check(struct drm_connector *connector,
 		void *disp,
-		struct drm_atomic_state *state)
+		struct drm_atomic_commit *state)
 {
 	struct dsi_display *display = disp;
 	struct drm_connector_state *c_state;

@@ -20,6 +20,7 @@
  * In that directory, oplus display private api can be called
  */
 #include <linux/notifier.h>
+#include <linux/mutex.h>
 #include <linux/msm_drm_notify.h>
 #include <soc/oplus/device_info.h>
 #include "dsi_pwr.h"
@@ -110,9 +111,14 @@ struct kobj_attribute oplus_attr_##_name = __ATTR(_name, _mode, _show, _store)
 
 DEFINE_MUTEX(oplus_spr_lock);
 DEFINE_MUTEX(oplus_dither_lock);
+static DEFINE_MUTEX(oplus_display_vendor_lock);
+static bool oplus_lcd_proc_registered;
+static bool oplus_lcd_secondary_proc_registered;
 
 int oplus_display_set_vendor(struct dsi_display *display)
 {
+	int rc;
+
 	if (!display || !display->panel ||
 			!display->panel->oplus_priv.vendor_name ||
 			!display->panel->oplus_priv.manufacture_name) {
@@ -127,12 +133,23 @@ int oplus_display_set_vendor(struct dsi_display *display)
 	}
 #endif
 
-	if (!strcmp(display->display_type, "secondary"))
-		register_device_proc("lcd_s", (char *)display->panel->oplus_priv.vendor_name,
+	mutex_lock(&oplus_display_vendor_lock);
+	if (!strcmp(display->display_type, "secondary")) {
+		if (!oplus_lcd_secondary_proc_registered) {
+			rc = register_device_proc("lcd_s",
+				(char *)display->panel->oplus_priv.vendor_name,
 				(char *)display->panel->oplus_priv.manufacture_name);
-
-	register_device_proc("lcd", (char *)display->panel->oplus_priv.vendor_name,
+			if (rc != -ENOMEM)
+				oplus_lcd_secondary_proc_registered = true;
+		}
+	} else if (!oplus_lcd_proc_registered) {
+		rc = register_device_proc("lcd",
+			(char *)display->panel->oplus_priv.vendor_name,
 			(char *)display->panel->oplus_priv.manufacture_name);
+		if (rc != -ENOMEM)
+			oplus_lcd_proc_registered = true;
+	}
+	mutex_unlock(&oplus_display_vendor_lock);
 
 	return 0;
 }

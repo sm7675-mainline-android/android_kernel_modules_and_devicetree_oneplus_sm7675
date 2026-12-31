@@ -741,8 +741,8 @@ static unsigned long dp_pll_link_clk_recalc_rate(struct clk_hw *hw,
 	return rate;
 }
 
-static long dp_pll_link_clk_round(struct clk_hw *hw, unsigned long rate,
-			unsigned long *parent_rate)
+static int dp_pll_link_clk_determine_rate(struct clk_hw *hw,
+					 struct clk_rate_request *req)
 {
 	struct dp_pll *pll = NULL;
 	struct dp_pll_vco_clk *pll_link = NULL;
@@ -755,9 +755,9 @@ static long dp_pll_link_clk_round(struct clk_hw *hw, unsigned long rate,
 	pll_link = to_dp_vco_hw(hw);
 	pll = pll_link->priv;
 
-	rate = pll->vco_rate * pll->clk_factor / 10;
+	req->rate = pll->vco_rate * pll->clk_factor / 10;
 
-	return rate;
+	return 0;
 }
 
 static unsigned long dp_pll_vco_div_clk_get_rate(struct dp_pll *pll)
@@ -787,20 +787,24 @@ static unsigned long dp_pll_vco_div_clk_recalc_rate(struct clk_hw *hw,
 	return dp_pll_vco_div_clk_get_rate(pll);
 }
 
-static long dp_pll_vco_div_clk_round(struct clk_hw *hw, unsigned long rate,
-			unsigned long *parent_rate)
+static int dp_pll_vco_div_clk_determine_rate(struct clk_hw *hw,
+					    struct clk_rate_request *req)
 {
-	return dp_pll_vco_div_clk_recalc_rate(hw, *parent_rate);
+	if (!hw)
+		return -EINVAL;
+
+	req->rate = dp_pll_vco_div_clk_recalc_rate(hw, req->best_parent_rate);
+	return 0;
 }
 
 static const struct clk_ops pll_link_clk_ops = {
 	.recalc_rate = dp_pll_link_clk_recalc_rate,
-	.round_rate = dp_pll_link_clk_round,
+	.determine_rate = dp_pll_link_clk_determine_rate,
 };
 
 static const struct clk_ops pll_vco_div_clk_ops = {
 	.recalc_rate = dp_pll_vco_div_clk_recalc_rate,
-	.round_rate = dp_pll_vco_div_clk_round,
+	.determine_rate = dp_pll_vco_div_clk_determine_rate,
 };
 
 static struct dp_pll_vco_clk dp0_phy_pll_clks[DP_PLL_NUM_CLKS] = {

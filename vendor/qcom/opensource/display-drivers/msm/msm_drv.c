@@ -47,6 +47,8 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_auth.h>
 #include <drm/drm_probe_helper.h>
+#include <drm/drm_client_event.h>
+#include <drm/drm_fb_helper.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0))
 #include <drm/drm_irq.h>
@@ -103,17 +105,12 @@ static DEFINE_MUTEX(msm_release_lock);
 
 static void msm_fb_output_poll_changed(struct drm_device *dev)
 {
-	struct msm_drm_private *priv = NULL;
-
 	if (!dev) {
 		DRM_ERROR("output_poll_changed failed, invalid input\n");
 		return;
 	}
 
-	priv = dev->dev_private;
-
-	if (priv->fbdev)
-		drm_fb_helper_hotplug_event(priv->fbdev);
+	drm_client_dev_hotplug(dev);
 }
 
 static void msm_drm_display_thread_priority_worker(struct kthread_work *work)
@@ -154,7 +151,7 @@ static void msm_drm_display_thread_priority_worker(struct kthread_work *work)
  * Zero for success or -errorno.
  */
 int msm_atomic_check(struct drm_device *dev,
-			    struct drm_atomic_state *state)
+			    struct drm_atomic_commit *state)
 {
 	struct msm_drm_private *priv;
 
@@ -488,10 +485,21 @@ static int msm_drm_uninit(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
 	struct drm_device *ddev = platform_get_drvdata(pdev);
-	struct msm_drm_private *priv = ddev->dev_private;
-	struct msm_kms *kms = priv->kms;
+	struct msm_drm_private *priv;
+	struct msm_kms *kms;
 	struct msm_vm_client_entry *client_entry, *tmp;
 	int i;
+
+	if (!ddev)
+		return 0;
+
+	priv = ddev->dev_private;
+	if (!priv)
+		return 0;
+
+	/* Prevent platform shutdown from dereferencing the freed DRM object. */
+	platform_set_drvdata(pdev, NULL);
+	kms = priv->kms;
 
 	if (priv->registered) {
 		drm_dev_unregister(ddev);
@@ -1056,6 +1064,7 @@ fail:
 	return ret;
 bind_fail:
 	msm_mdss_destroy(ddev);
+	pm_runtime_put_sync(dev);
 mdss_init_fail:
 	sde_dbg_destroy();
 	sde_power_resource_deinit(pdev, &priv->phandle);
@@ -1209,11 +1218,13 @@ static void msm_lastclose(struct drm_device *dev)
 
 	msm_atomic_flush_display_threads(priv);
 
+#if IS_ENABLED(CONFIG_DRM_FBDEV_EMULATION)
 	if (priv->fbdev) {
-		rc = drm_fb_helper_restore_fbdev_mode_unlocked(priv->fbdev);
-		if (rc)
-			DRM_ERROR("restore FBDEV mode failed: %d\n", rc);
+		drm_fb_helper_restore_fbdev_mode_unlocked(priv->fbdev, false);
 	} else if (kms && kms->client.dev) {
+#else
+	if (kms && kms->client.dev) {
+#endif
 		rc = drm_client_modeset_commit_locked(&kms->client);
 		if (rc)
 			DRM_ERROR("client modeset commit failed: %d\n", rc);
