@@ -56,7 +56,7 @@ void __cam_dma_fence_free(struct dma_fence *fence)
 	CAM_DBG(CAM_DMA_FENCE,
 		"Free memory for dma fence context: %llu seqno: %llu",
 		fence->context, fence->seqno);
-	kfree(fence->lock);
+	kfree(fence->extern_lock);
 	kfree(fence);
 }
 
@@ -455,7 +455,7 @@ static int __cam_dma_fence_signal_fence(
 	int rc;
 	bool fence_signaled = false;
 
-	spin_lock_bh(dma_fence->lock);
+	spin_lock_bh(dma_fence_spinlock(dma_fence));
 	fence_signaled = dma_fence_is_signaled_locked(dma_fence);
 	if (fence_signaled) {
 		rc = -EPERM;
@@ -468,10 +468,11 @@ static int __cam_dma_fence_signal_fence(
 	if (status)
 		dma_fence_set_error(dma_fence, status);
 
-	rc = dma_fence_signal_locked(dma_fence);
+	dma_fence_signal_locked(dma_fence);
+	rc = 0;
 
 end:
-	spin_unlock_bh(dma_fence->lock);
+	spin_unlock_bh(dma_fence_spinlock(dma_fence));
 	return rc;
 }
 

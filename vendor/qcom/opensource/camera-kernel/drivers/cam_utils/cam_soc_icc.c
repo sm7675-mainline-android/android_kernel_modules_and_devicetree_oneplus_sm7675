@@ -5,18 +5,22 @@
  */
 
 #include <linux/interconnect.h>
+#include <linux/interconnect-provider.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include "cam_soc_bus.h"
 
 static inline struct icc_path *cam_wrapper_icc_get(struct device *dev,
-	const int src_id, const int dst_id)
+	struct device_node *node, const char *name)
 {
+	struct icc_path *path;
+
 	if (debug_bypass_drivers & CAM_BYPASS_ICC) {
-		CAM_WARN(CAM_UTIL, "Bypass icc get for %d %d", src_id, dst_id);
+		CAM_WARN(CAM_UTIL, "Bypass icc get for %s", name);
 		return (struct icc_path *)BYPASS_VALUE;
 	}
 
-	return icc_get_by_id(dev, src_id, dst_id);
+	path = of_icc_get_by_node(dev, node, name);
+	return path;
 }
 
 static inline void cam_wrapper_icc_put(struct icc_path *path)
@@ -165,8 +169,8 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 	bus_client->common_data = common_data;
 	if (bus_client->common_data->is_drv_port) {
 		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH] =
-			cam_wrapper_icc_get(&pdev->dev,
-			bus_client->common_data->src_id, bus_client->common_data->dst_id);
+			cam_wrapper_icc_get(&pdev->dev, dev_node,
+				bus_client->common_data->name);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH])) {
 			CAM_ERR(CAM_UTIL,
 				"Failed to register DRV bus client Bus Client=[%s] : src=%d, dst=%d bus_path:%d",
@@ -177,8 +181,8 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 		}
 
 		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW] =
-		cam_wrapper_icc_get(&pdev->dev,
-			bus_client->common_data->src_id, bus_client->common_data->dst_id);
+			cam_wrapper_icc_get(&pdev->dev, dev_node,
+				bus_client->common_data->name);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW])) {
 			CAM_ERR(CAM_UTIL,
 				"Failed to register DRV bus client Bus Client=[%s] : src=%d, dst=%d bus_path:%d",
@@ -213,8 +217,8 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 		}
 	} else {
 		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS] =
-			cam_wrapper_icc_get(&pdev->dev,
-			bus_client->common_data->src_id, bus_client->common_data->dst_id);
+			cam_wrapper_icc_get(&pdev->dev, dev_node,
+				bus_client->common_data->name);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS])) {
 			CAM_ERR(CAM_UTIL, "failed to register HLOS bus client");
 			rc = -EINVAL;

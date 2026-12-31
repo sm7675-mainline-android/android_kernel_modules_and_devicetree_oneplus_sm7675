@@ -4451,15 +4451,14 @@ static void cam_smmu_deinit_cb(struct cam_context_bank_info *cb)
 	}
 }
 
-static void cam_smmu_release_cb(struct platform_device *pdev)
+static void cam_smmu_release_cb(void)
 {
 	int i = 0;
 
 	for (i = 0; i < iommu_cb_set.cb_num; i++)
 		cam_smmu_deinit_cb(&iommu_cb_set.cb_info[i]);
 
-	devm_kfree(&pdev->dev, iommu_cb_set.cb_info);
-	iommu_cb_set.cb_num = 0;
+	iommu_cb_set.cb_init_count = 0;
 }
 
 static int cam_smmu_setup_cb(struct cam_context_bank_info *cb,
@@ -4484,8 +4483,10 @@ static int cam_smmu_setup_cb(struct cam_context_bank_info *cb,
 			cb->shared_mem_pool[i] = gen_pool_create(
 				SHARED_MEM_POOL_GRANULARITY, -1);
 
-			if (!cb->shared_mem_pool[i])
+			if (!cb->shared_mem_pool[i]) {
+				rc = -ENOMEM;
 				goto end;
+			}
 
 			rc = gen_pool_add(cb->shared_mem_pool[i],
 					cb->shared_info.nested_regions[i].region_info.iova_start,
@@ -4522,8 +4523,12 @@ static int cam_smmu_setup_cb(struct cam_context_bank_info *cb,
 	if (cb->io_support) {
 		cb->domain = iommu_get_domain_for_dev(dev);
 		if (IS_ERR_OR_NULL(cb->domain)) {
-			CAM_ERR(CAM_SMMU, "Error: create domain Failed");
-			rc = -ENODEV;
+			rc = cb->domain ? PTR_ERR(cb->domain) : -ENODEV;
+			CAM_ERR(CAM_SMMU,
+				"CB %s (%s): no attached IOMMU domain: rc=%d iommus=%d mapped=%d",
+				cb->name[0], dev_name(dev), rc,
+				of_property_present(dev->of_node, "iommus"),
+				device_iommu_mapped(dev));
 			goto end;
 		}
 
@@ -4541,20 +4546,7 @@ static int cam_smmu_setup_cb(struct cam_context_bank_info *cb,
 	return rc;
 
 end:
-	if (cb->shared_support) {
-		for (--i; i >= 0; i--) {
-			if (cb->shared_mem_pool[i]) {
-				gen_pool_destroy(cb->shared_mem_pool[i]);
-				cb->shared_mem_pool[i] = NULL;
-			}
-		}
-	}
-
-	if (cb->scratch_buf_support) {
-		kfree(cb->scratch_map.bitmap);
-		cb->scratch_map.bitmap = NULL;
-	}
-
+	cam_smmu_deinit_cb(cb);
 	return rc;
 }
 
@@ -5603,13 +5595,12 @@ static int cam_smmu_cb_component_bind(struct device *dev,
 	struct device *master_dev, void *data)
 {
 	int rc = 0;
-	struct platform_device *pdev = to_platform_device(dev);
 
 	rc = cam_populate_smmu_context_banks(dev, CAM_ARM_SMMU);
 	if (rc < 0) {
 		CAM_ERR(CAM_SMMU, "Error: populating context banks");
-		cam_smmu_release_cb(pdev);
-		return -ENOMEM;
+		cam_smmu_release_cb();
+		return rc;
 	}
 
 	CAM_DBG(CAM_SMMU, "CB component bound successfully");
@@ -5691,16 +5682,10 @@ static int cam_smmu_component_bind(struct device *dev,
 static void cam_smmu_component_unbind(struct device *dev,
 	struct device *master_dev, void *data)
 {
-	struct platform_device *pdev = to_platform_device(dev);
-
 	/* release all the context banks and memory allocated */
 	cam_smmu_reset_iommu_table(CAM_SMMU_TABLE_DEINIT);
-	if (dev && dev->dma_parms) {
-		devm_kfree(dev, dev->dma_parms);
-		dev->dma_parms = NULL;
-	}
 
-	cam_smmu_release_cb(pdev);
+	cam_smmu_release_cb();
 	iommu_cb_set.debug_cfg.dentry = NULL;
 }
 

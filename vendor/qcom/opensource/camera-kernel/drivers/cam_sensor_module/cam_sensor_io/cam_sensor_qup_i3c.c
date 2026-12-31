@@ -13,7 +13,7 @@ static int cam_qup_i3c_rxdata(struct i3c_device *dev_client, unsigned char *rxda
 {
 	int rc;
 	uint32_t us = 0;
-	struct i3c_priv_xfer read_buf[2] = {
+	struct i3c_xfer read_buf[2] = {
 		{
 			.rnw = 0,
 			.len = addr_type,
@@ -26,11 +26,11 @@ static int cam_qup_i3c_rxdata(struct i3c_device *dev_client, unsigned char *rxda
 		},
 	};
 
-	rc = i3c_device_do_priv_xfers(dev_client, read_buf, ARRAY_SIZE(read_buf));
+	rc = i3c_device_do_xfers(dev_client, read_buf, ARRAY_SIZE(read_buf), I3C_SDR);
 	if (rc == -ENOTCONN) {
 		while (us < CAM_I3C_DEV_PROBE_TIMEOUT_US) {
 			usleep_range(1000, 1005);
-			rc = i3c_device_do_priv_xfers(dev_client, read_buf, ARRAY_SIZE(read_buf));
+			rc = i3c_device_do_xfers(dev_client, read_buf, ARRAY_SIZE(read_buf), I3C_SDR);
 			if (rc != -ENOTCONN)
 				break;
 			us += 1000;
@@ -46,7 +46,7 @@ static int cam_qup_i3c_rxdata(struct i3c_device *dev_client, unsigned char *rxda
 
 static inline void cam_qup_i3c_txdata_fill(struct camera_io_master *dev_client,
 	unsigned char *txdata, uint16_t length,
-	struct i3c_priv_xfer *msgs, int curr_mindx)
+	struct i3c_xfer *msgs, int curr_mindx)
 {
 	msgs[curr_mindx].rnw = 0;
 	msgs[curr_mindx].len = length;
@@ -58,17 +58,17 @@ static int cam_qup_i3c_txdata(struct camera_io_master *dev_client, unsigned char
 {
 	int rc;
 	uint32_t us = 0;
-	struct i3c_priv_xfer write_buf = {
+	struct i3c_xfer write_buf = {
 		.rnw = 0,
 		.len = length,
 		.data.out = txdata,
 	};
 
-	rc = i3c_device_do_priv_xfers(dev_client->i3c_client, &write_buf, 1);
+	rc = i3c_device_do_xfers(dev_client->i3c_client, &write_buf, 1, I3C_SDR);
 	if (rc == -ENOTCONN) {
 		while (us < CAM_I3C_DEV_PROBE_TIMEOUT_US) {
 			usleep_range(1000, 1005);
-			rc = i3c_device_do_priv_xfers(dev_client->i3c_client, &write_buf, 1);
+			rc = i3c_device_do_xfers(dev_client->i3c_client, &write_buf, 1, I3C_SDR);
 			if (rc != -ENOTCONN)
 				break;
 			us += 1000;
@@ -254,7 +254,7 @@ int cam_qup_i3c_poll(struct i3c_device *client,
 static int32_t cam_qup_i3c_write_optimized(struct camera_io_master *client,
 	struct cam_sensor_i2c_reg_array *reg_setting,
 	enum camera_sensor_i2c_type addr_type,
-	enum camera_sensor_i2c_type data_type, struct i3c_priv_xfer *msgs,
+	enum camera_sensor_i2c_type data_type, struct i3c_xfer *msgs,
 	int curr_mindx, unsigned char *buf, uint32_t *offset)
 {
 	int32_t rc = 0;
@@ -348,13 +348,13 @@ int cam_qup_i3c_write_table(struct camera_io_master *client,
 	struct cam_sensor_i2c_reg_array *reg_setting;
 	uint32_t offset = 0;
 	uint32_t us = 0;
-	struct i3c_priv_xfer *msgs = NULL;
+	struct i3c_xfer *msgs = NULL;
 	unsigned char *buf = NULL;
 
 	if (!client || !write_setting)
 		return -EINVAL;
 
-	msgs = kcalloc(write_setting->size, sizeof(struct i3c_priv_xfer), GFP_KERNEL);
+	msgs = kcalloc(write_setting->size, sizeof(*msgs), GFP_KERNEL);
 	if (!msgs) {
 		CAM_ERR(CAM_SENSOR, "Message Buffer memory allocation failed");
 		return -ENOMEM;
@@ -389,12 +389,12 @@ int cam_qup_i3c_write_table(struct camera_io_master *client,
 		reg_setting++;
 	}
 
-	rc = i3c_device_do_priv_xfers(client->i3c_client, msgs, write_setting->size);
+	rc = i3c_device_do_xfers(client->i3c_client, msgs, write_setting->size, I3C_SDR);
 	if (rc == -ENOTCONN) {
 		while (us < CAM_I3C_DEV_PROBE_TIMEOUT_US) {
 			usleep_range(1000, 1005);
-			rc = i3c_device_do_priv_xfers(client->i3c_client,
-				msgs, write_setting->size);
+			rc = i3c_device_do_xfers(client->i3c_client,
+				msgs, write_setting->size, I3C_SDR);
 			if (rc != -ENOTCONN)
 				break;
 			us += 1000;
