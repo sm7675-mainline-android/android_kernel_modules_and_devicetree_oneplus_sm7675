@@ -455,7 +455,7 @@ static int __set_clocks_ext(struct msm_vidc_core *core, u64 freq)
 }
 
 static int qcom_clk_get_branch_flag(enum msm_vidc_branch_mem_flags vidc_flag,
-	enum branch_mem_flags *clk_flag)
+	int *clk_flag)
 {
 	switch (vidc_flag) {
 	case MSM_VIDC_CLKFLAG_RETAIN_PERIPH:
@@ -489,7 +489,7 @@ static int __clock_set_flag_ext(struct msm_vidc_core *core,
 	int rc = 0;
 	struct clock_info *cinfo = NULL;
 	bool found = false;
-	enum branch_mem_flags mem_flag;
+	int mem_flag;
 
 	/* get clock handle */
 	venus_hfi_for_each_clock(core, cinfo) {

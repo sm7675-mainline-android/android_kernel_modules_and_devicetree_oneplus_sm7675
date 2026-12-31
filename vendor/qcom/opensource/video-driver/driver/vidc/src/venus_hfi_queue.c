@@ -407,19 +407,21 @@ void venus_hfi_queue_deinit(struct msm_vidc_core *core)
 
 	d_vpr_h("%s: deinitializing interface queue\n", __func__);
 
-	if (!core->iface_q_table.align_virtual_addr) {
-		d_vpr_h("%s: queues already deallocated\n", __func__);
-		return;
-	}
-
-	call_mem_op(core, memory_unmap_free, core, &core->iface_q_table.mem);
-	call_mem_op(core, memory_unmap_free, core, &core->sfr.mem);
-	call_mem_op(core, iommu_unmap, core, &core->aon_reg.mem);
-	call_mem_op(core, iommu_unmap, core, &core->fence_reg.mem);
-	call_mem_op(core, iommu_unmap, core, &core->qtimer_reg.mem);
-	call_mem_op(core, memory_unmap_free, core, &core->mmap_buf.mem);
-	call_mem_op(core, mem_dma_unmap_page, core,
-		&core->synx_fence_data.queue);
+	if (core->iface_q_table.mem.kvaddr)
+		call_mem_op(core, memory_unmap_free, core, &core->iface_q_table.mem);
+	if (core->sfr.mem.kvaddr)
+		call_mem_op(core, memory_unmap_free, core, &core->sfr.mem);
+	if (core->aon_reg.mem.device_addr)
+		call_mem_op(core, iommu_unmap, core, &core->aon_reg.mem);
+	if (core->fence_reg.mem.device_addr)
+		call_mem_op(core, iommu_unmap, core, &core->fence_reg.mem);
+	if (core->qtimer_reg.mem.device_addr)
+		call_mem_op(core, iommu_unmap, core, &core->qtimer_reg.mem);
+	if (core->mmap_buf.mem.kvaddr)
+		call_mem_op(core, memory_unmap_free, core, &core->mmap_buf.mem);
+	if (core->synx_fence_data.queue.device_addr)
+		call_mem_op(core, mem_dma_unmap_page, core,
+			&core->synx_fence_data.queue);
 
 	for (i = 0; i < VIDC_IFACEQ_NUMQ; i++) {
 		core->iface_queues[i].q_hdr = NULL;
@@ -506,9 +508,27 @@ static int venus_hfi_iommu_map_registers(struct msm_vidc_core *core,
 	mem.phys_addr = dev_reg->phy_addr;
 	mem.size = dev_reg->size;
 	mem.device_addr = dev_reg->dev_addr;
+	if (core_mem->mem.device_addr) {
+		if (core_mem->mem.phys_addr == mem.phys_addr &&
+			core_mem->mem.size == mem.size &&
+			core_mem->mem.device_addr == mem.device_addr) {
+			d_vpr_h("%s: %s already mapped phys %#llx size %#x device_addr %#x\n",
+				__func__, dev_reg->name, mem.phys_addr, mem.size,
+				mem.device_addr);
+			return 0;
+		}
+
+		d_vpr_e("%s: %s has conflicting existing mapping phys %#llx size %#x device_addr %#x\n",
+			__func__, dev_reg->name, core_mem->mem.phys_addr,
+			core_mem->mem.size, core_mem->mem.device_addr);
+		return -EBUSY;
+	}
+
 	rc = call_mem_op(core, iommu_map, core, &mem);
 	if (rc) {
-		d_vpr_e("%s: %u map failed\n", __func__, reg_region);
+		d_vpr_e("%s: %s region=%u phys=%#llx size=%#x device_addr=%#x map failed rc=%d\n",
+			__func__, dev_reg->name, reg_region, mem.phys_addr,
+			mem.size, mem.device_addr, rc);
 		goto fail_alloc_queue;
 	}
 	core_mem->align_device_addr = mem.device_addr;
@@ -517,7 +537,7 @@ static int venus_hfi_iommu_map_registers(struct msm_vidc_core *core,
 skip_mmap_buffer:
 	return 0;
 fail_alloc_queue:
-	return -ENOMEM;
+	return rc ? rc : -ENOMEM;
 }
 
 int venus_hfi_queue_init(struct msm_vidc_core *core)
@@ -637,21 +657,21 @@ int venus_hfi_queue_init(struct msm_vidc_core *core)
 	rc = venus_hfi_iommu_map_registers(core, MSM_VIDC_AON,
 		MSM_VIDC_NON_SECURE, &core->aon_reg);
 	if (rc)
-		return rc;
+		goto fail_alloc_queue;
 
 	/* map fence registers */
 	rc = venus_hfi_iommu_map_registers(core,
 		MSM_VIDC_PROTOCOL_FENCE_CLIENT_VPU,
 		MSM_VIDC_NON_SECURE, &core->fence_reg);
 	if (rc)
-		return rc;
+		goto fail_alloc_queue;
 
 	/* map qtimer low registers */
 	rc = venus_hfi_iommu_map_registers(core,
 		MSM_VIDC_QTIMER,
 		MSM_VIDC_NON_SECURE, &core->qtimer_reg);
 	if (rc)
-		return rc;
+		goto fail_alloc_queue;
 
 	/* allocate 4k buffer for HFI_MMAP_ADDR */
 	memset(&mem, 0, sizeof(mem));
@@ -706,5 +726,6 @@ int venus_hfi_queue_init(struct msm_vidc_core *core)
 	return 0;
 
 fail_alloc_queue:
-	return -ENOMEM;
+	venus_hfi_queue_deinit(core);
+	return rc ? rc : -ENOMEM;
 }

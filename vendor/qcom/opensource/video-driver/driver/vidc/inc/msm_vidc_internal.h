@@ -955,6 +955,7 @@ struct msm_vidc_mem {
 	struct dma_buf_attachment  *attach;
 	phys_addr_t                 phys_addr;
 	enum dma_data_direction     direction;
+	bool                        iommu_mapped;
 };
 
 struct msm_vidc_mem_list {

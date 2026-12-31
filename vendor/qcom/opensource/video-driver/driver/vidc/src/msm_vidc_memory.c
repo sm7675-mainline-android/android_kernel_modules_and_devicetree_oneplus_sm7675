@@ -7,6 +7,7 @@
 #include <linux/dma-buf.h>
 #include <linux/dma-heap.h>
 #include <linux/dma-mapping.h>
+#include <linux/iommu.h>
 
 #include "msm_vidc_memory.h"
 #include "msm_vidc_internal.h"
@@ -538,6 +539,7 @@ static int msm_vidc_iommu_map(struct msm_vidc_core *core, struct msm_vidc_mem *m
 {
 	int rc = 0;
 	struct context_bank_info *cb = NULL;
+	phys_addr_t mapped_phys;
 
 	if (!mem) {
 		d_vpr_e("%s: invalid params\n", __func__);
@@ -551,13 +553,23 @@ static int msm_vidc_iommu_map(struct msm_vidc_core *core, struct msm_vidc_mem *m
 		return -EIO;
 	}
 
+	mapped_phys = iommu_iova_to_phys(cb->domain, mem->device_addr);
+	if (mapped_phys) {
+		d_vpr_e("%s: IOVA %#x already mapped to phys %#llx, requested %#llx size %#x\n",
+			__func__, mem->device_addr, mapped_phys, mem->phys_addr,
+			mem->size);
+		return -EEXIST;
+	}
+
 	rc = iommu_map(cb->domain, mem->device_addr, mem->phys_addr,
 		mem->size, IOMMU_READ | IOMMU_WRITE | IOMMU_MMIO, GFP_KERNEL);
 	if (rc) {
-		d_vpr_e("iommu_map failed for device_addr 0x%x, size %d, rc:%d\n",
-			mem->device_addr, mem->size, rc);
+		d_vpr_e("%s: iommu_map failed phys %#llx size %#x device_addr %#x, rc:%d\n",
+			__func__, mem->phys_addr, mem->size, mem->device_addr, rc);
 		return rc;
 	}
+
+	mem->iommu_mapped = true;
 
 	d_vpr_h("%s: phys_addr %#x size %#x device_addr %#x, mem_region %d\n",
 		__func__, mem->phys_addr, mem->size, mem->device_addr, mem->region);
@@ -575,6 +587,12 @@ static int msm_vidc_iommu_unmap(struct msm_vidc_core *core, struct msm_vidc_mem 
 		return -EINVAL;
 	}
 
+	if (!mem->iommu_mapped) {
+		d_vpr_h("%s: mapping not owned by this core, skipping unmap device_addr %#x\n",
+			__func__, mem->device_addr);
+		return 0;
+	}
+
 	cb = msm_vidc_get_context_bank_for_region(core, mem->region);
 	if (!cb) {
 		d_vpr_e("%s: failed to get context bank device for region: %d\n",
@@ -586,6 +604,7 @@ static int msm_vidc_iommu_unmap(struct msm_vidc_core *core, struct msm_vidc_mem 
 		__func__, mem->phys_addr, mem->size, mem->device_addr, mem->region);
 
 	iommu_unmap(cb->domain, mem->device_addr, mem->size);
+	mem->iommu_mapped = false;
 	mem->device_addr = 0x0;
 	mem->phys_addr = 0x0;
 	mem->size = 0;

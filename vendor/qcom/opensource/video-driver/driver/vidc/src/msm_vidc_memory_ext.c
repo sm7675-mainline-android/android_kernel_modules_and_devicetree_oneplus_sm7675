@@ -315,8 +315,10 @@ static int msm_vidc_memory_unmap_ext(struct msm_vidc_core *core,
 	if (mem->refcount) {
 		mem->refcount--;
 	} else {
+		if (!mem->attach && !mem->table && !mem->device_addr)
+			return 0;
 		d_vpr_e("unmap called while refcount is zero already\n");
-		return -EINVAL;
+		mem->refcount = 0;
 	}
 
 	d_vpr_l(
@@ -326,8 +328,10 @@ static int msm_vidc_memory_unmap_ext(struct msm_vidc_core *core,
 	if (mem->refcount)
 		goto exit;
 
-	call_mem_op(core, dma_buf_unmap_attachment, core, mem->attach, mem->table);
-	call_mem_op(core, dma_buf_detach, core, mem->dmabuf, mem->attach);
+	if (mem->attach && mem->table)
+		call_mem_op(core, dma_buf_unmap_attachment, core, mem->attach, mem->table);
+	if (mem->attach && mem->dmabuf)
+		call_mem_op(core, dma_buf_detach, core, mem->dmabuf, mem->attach);
 
 	mem->device_addr = 0x0;
 	mem->attach = NULL;
@@ -426,13 +430,14 @@ static int msm_vidc_memory_alloc_map_ext(struct msm_vidc_core *core, struct msm_
 	rc = msm_vidc_memory_alloc_ext(core, mem);
 	if (rc) {
 		d_vpr_e("%s: memory_alloc failed\n", __func__);
-		return -EINVAL;
+		return rc;
 	}
 
 	rc = msm_vidc_memory_map_ext(core, mem);
 	if (rc) {
 		d_vpr_e("%s: memory_map failed\n", __func__);
-		return -EINVAL;
+		msm_vidc_memory_free_ext(core, mem);
+		return rc;
 	}
 
 	return rc;
@@ -445,13 +450,13 @@ static int msm_vidc_memory_unmap_free_ext(struct msm_vidc_core *core, struct msm
 	rc = msm_vidc_memory_unmap_ext(core, mem);
 	if (rc) {
 		d_vpr_e("%s: memory_unmap failed\n", __func__);
-		return -EINVAL;
+		return rc;
 	}
 
 	rc = msm_vidc_memory_free_ext(core, mem);
 	if (rc) {
 		d_vpr_e("%s: memory_free failed\n", __func__);
-		return -EINVAL;
+		return rc;
 	}
 
 	return rc;
