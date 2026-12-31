@@ -532,6 +532,12 @@ static inline void fastrpc_update_txmsg_buf(struct smq_msg *msg,
 	struct fastrpc_tx_msg *tx_msg = NULL;
 	struct fastrpc_channel_ctx *chan = NULL;
 	struct fastrpc_file *fl = ctx->fl;
+	char comm[TASK_COMM_LEN] = {0};
+	uint32_t pd = 0, pd_type = 0;
+	uint8_t arg_count = 0;
+	uint64_t arg_addr[4] = {0};
+	uint64_t arg_size[4] = {0};
+	int i;
 	int err = 0, cid = -1;
 
 	if (!fl) {
@@ -545,6 +551,27 @@ static inline void fastrpc_update_txmsg_buf(struct smq_msg *msg,
 		goto bail;
 	}
 	chan = &fl->apps->channel[cid];
+	if (!interrupted) {
+		snprintf(comm, sizeof(comm), "%s",
+			 fl->name[0] ? fl->name : current->comm);
+		pd = fl->pd;
+		pd_type = fl->pd_type;
+		if (ctx->rpra && ctx->buf && ctx->used) {
+			struct smq_invoke_buf *list;
+			struct smq_phy_page *pages;
+			int total = REMOTE_SCALARS_LENGTH(ctx->sc);
+
+			list = smq_invoke_buf_start(ctx->rpra, ctx->sc);
+			pages = smq_phy_page_start(ctx->sc, list);
+			if (total > ARRAY_SIZE(arg_addr))
+				total = ARRAY_SIZE(arg_addr);
+			for (i = 0; i < total; i++) {
+				arg_addr[i] = pages[i].addr;
+				arg_size[i] = pages[i].size;
+			}
+			arg_count = total;
+		}
+	}
 	spin_lock_irqsave(&chan->gmsg_log.lock, flags);
 
 	if (interrupted){
@@ -565,6 +592,14 @@ static inline void fastrpc_update_txmsg_buf(struct smq_msg *msg,
 		tx_msg->transport_send_err = transport_send_err;
 		tx_msg->ns = ns;
 		tx_msg->xo_time_in_us = xo_time_in_us;
+		memcpy(tx_msg->comm, comm, sizeof(tx_msg->comm));
+		tx_msg->pd = pd;
+		tx_msg->pd_type = pd_type;
+		tx_msg->arg_count = arg_count;
+		for (i = 0; i < ARRAY_SIZE(tx_msg->arg_addr); i++) {
+			tx_msg->arg_addr[i] = arg_addr[i];
+			tx_msg->arg_size[i] = arg_size[i];
+		}
 
 		tx_index++;
 		chan->gmsg_log.tx_index =
@@ -8126,8 +8161,8 @@ static int fastrpc_adsp_fatal_notifier(struct notifier_block *nb,
 				     unsigned long code, void *data)
 {
 	struct fastrpc_channel_ctx *chan = &gfa.channel[ADSP_DOMAIN_ID];
-	struct fastrpc_tx_msg tx[4];
-	struct fastrpc_rx_msg rx[4];
+	struct fastrpc_tx_msg tx[12];
+	struct fastrpc_rx_msg rx[12];
 	unsigned long flags;
 	unsigned int index, tx_next, rx_next;
 
@@ -8156,11 +8191,19 @@ static int fastrpc_adsp_fatal_notifier(struct notifier_block *nb,
 		const struct fastrpc_rx_msg *received = &rx[index];
 
 		if (sent->ns)
-			pr_err("FASTRPC DIAG tx ns=%lld pid=%u tid=%u ctx=%#llx handle=%#x sc=%#x dma=%#llx size=%llu ret=%d\n",
-				sent->ns, sent->msg.pid, sent->msg.tid,
+			pr_err("FASTRPC DIAG tx ns=%lld comm=%s pd=%u pd_type=%u pid=%u tid=%u ctx=%#llx handle=%#x sc=%#x dma=%#llx size=%llu ret=%d\n",
+				sent->ns, sent->comm, sent->pd, sent->pd_type,
+				sent->msg.pid, sent->msg.tid,
 				sent->msg.invoke.header.ctx, sent->msg.invoke.header.handle,
 				sent->msg.invoke.header.sc, sent->msg.invoke.page.addr,
 				sent->msg.invoke.page.size, sent->transport_send_err);
+		if (sent->arg_count)
+			pr_err("FASTRPC DIAG arg ctx=%#llx n=%u pages=%#llx/%llu,%#llx/%llu,%#llx/%llu,%#llx/%llu\n",
+				sent->msg.invoke.header.ctx, sent->arg_count,
+				sent->arg_addr[0], sent->arg_size[0],
+				sent->arg_addr[1], sent->arg_size[1],
+				sent->arg_addr[2], sent->arg_size[2],
+				sent->arg_addr[3], sent->arg_size[3]);
 		if (received->ns)
 			pr_err("FASTRPC DIAG rx ns=%lld ctx=%#llx ret=%d hex=%#x flags=%u\n",
 				received->ns, received->rsp.ctx, received->rsp.retval,
@@ -8401,6 +8444,9 @@ static int fastrpc_cb_probe(struct device *dev)
 			dma_addr_pool, 2);
 	me->max_size_limit = (dma_addr_pool[1] == 0 ? 0x78000000 :
 			dma_addr_pool[1]);
+	dev_info(dev, "FastRPC cb=%u label=%s DT DMA pool=%#x+%#x dma_mask=%#llx\n",
+		 sess->smmu.cb, name, dma_addr_pool[0], dma_addr_pool[1],
+		 (unsigned long long)*dev->dma_mask);
 
 	if (of_get_property(dev->of_node, "pd-type", NULL) != NULL) {
 		err = of_property_read_u32(dev->of_node, "pd-type",

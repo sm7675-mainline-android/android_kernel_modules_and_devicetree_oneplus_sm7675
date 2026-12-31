@@ -80,6 +80,12 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, u32 align,
 			rc = -EIO;
 			goto mem_map_failed;
 		}
+		dprintk(CVP_MEM,
+			"%s: cb=%s dev=%s domain=%p aperture=%#llx-%#llx flags=%#x size=%#zx\n",
+			__func__, cb->name ?: "(null)", dev_name(cb->dev), cb->domain,
+			(unsigned long long)cb->domain->geometry.aperture_start,
+			(unsigned long long)cb->domain->geometry.aperture_end,
+			flags, dbuf->size);
 
 		/* Prepare a dma buf for dma on the given device */
 		attach = dma_buf_attach(dbuf, cb->dev);
@@ -110,11 +116,16 @@ static int msm_dma_get_device_address(struct dma_buf *dbuf, u32 align,
 
 		table = dma_buf_map_attachment(attach, DMA_BIDIRECTIONAL);
 		if (IS_ERR_OR_NULL(table)) {
-			dprintk(CVP_ERR, "Failed to map table %d\n", PTR_ERR(table));
+			rc = IS_ERR(table) ? PTR_ERR(table) : -ENOMEM;
+			dprintk(CVP_ERR,
+				"Failed to map table rc=%d cb=%s dev=%s domain=%p aperture=%#llx-%#llx size=%#zx\n",
+				rc, cb->name ?: "(null)", dev_name(cb->dev), cb->domain,
+				(unsigned long long)cb->domain->geometry.aperture_start,
+				(unsigned long long)cb->domain->geometry.aperture_end,
+				dbuf->size);
 			dprintk(CVP_ERR,
 				"Mapping detail dma_buf 0x%llx, %s, size %#x\n",
 				dbuf, dbuf->name, dbuf->size);
-			rc = PTR_ERR(table) ?: -ENOMEM;
 			goto mem_map_table_failed;
 		}
 

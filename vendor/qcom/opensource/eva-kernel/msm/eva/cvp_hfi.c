@@ -1702,10 +1702,21 @@ static int __interface_dsp_queues_init(struct iris_hfi_device *dev)
 			"%s: failed to get DSP context bank\n", __func__);
 		goto fail_dma_map;
 	}
+	dprintk(CVP_DSP,
+		"%s: map DSP queue phys=%pad size=%#zx cb=%s dev=%s domain=%p aperture=%#llx-%#llx\n",
+		__func__, &dma_handle, q_size, cb->name ?: "(null)",
+		dev_name(cb->dev), cb->domain,
+		(unsigned long long)cb->domain->geometry.aperture_start,
+		(unsigned long long)cb->domain->geometry.aperture_end);
 	iova = dma_map_single_attrs(cb->dev, phys_to_virt(dma_handle),
 				q_size, DMA_BIDIRECTIONAL, 0);
 	if (dma_mapping_error(cb->dev, iova)) {
-		dprintk(CVP_ERR, "%s: failed dma mapping\n", __func__);
+		dprintk(CVP_ERR,
+			"%s: failed dma mapping phys=%pad dma=%pad size=%#zx cb=%s domain=%p aperture=%#llx-%#llx\n",
+			__func__, &dma_handle, &iova, q_size, cb->name ?: "(null)",
+			cb->domain,
+			(unsigned long long)cb->domain->geometry.aperture_start,
+			(unsigned long long)cb->domain->geometry.aperture_end);
 		goto fail_dma_map;
 	}
 	dprintk(CVP_DSP,
@@ -2210,6 +2221,11 @@ static int __hwfence_regs_map(struct iris_hfi_device *device)
 		dprintk(CVP_ERR, "%s: fail to get cb\n", __func__);
 		return -EINVAL;
 	}
+	if (device->hwfence_regs_mapped) {
+		dprintk(CVP_ERR, "%s: register mappings already active: %#lx\n",
+			__func__, device->hwfence_regs_mapped);
+		return -EBUSY;
+	}
 
 	if (device->res->reg_mappings.ipclite_phyaddr != 0) {
 		rc = iommu_map(cb->domain,
@@ -2222,8 +2238,9 @@ static int __hwfence_regs_map(struct iris_hfi_device *device)
 				rc, device->res->reg_mappings.ipclite_iova,
 				device->res->reg_mappings.ipclite_phyaddr,
 				device->res->reg_mappings.ipclite_size);
-			return rc;
+			goto err_unmap;
 		}
+		device->hwfence_regs_mapped |= BIT(0);
 	}
 	if (device->res->reg_mappings.hwmutex_phyaddr != 0) {
 		rc = iommu_map(cb->domain,
@@ -2236,8 +2253,9 @@ static int __hwfence_regs_map(struct iris_hfi_device *device)
 				rc, device->res->reg_mappings.hwmutex_iova,
 				device->res->reg_mappings.hwmutex_phyaddr,
 				device->res->reg_mappings.hwmutex_size);
-			return rc;
+			goto err_unmap;
 		}
+		device->hwfence_regs_mapped |= BIT(1);
 	}
 	if (device->res->reg_mappings.aon_phyaddr != 0) {
 		rc = iommu_map(cb->domain,
@@ -2250,8 +2268,9 @@ static int __hwfence_regs_map(struct iris_hfi_device *device)
 				rc, device->res->reg_mappings.aon_iova,
 				device->res->reg_mappings.aon_phyaddr,
 				device->res->reg_mappings.aon_size);
-			return rc;
+			goto err_unmap;
 		}
+		device->hwfence_regs_mapped |= BIT(2);
 	}
 	if (device->res->reg_mappings.timer_phyaddr != 0) {
 		rc = iommu_map(cb->domain,
@@ -2264,9 +2283,14 @@ static int __hwfence_regs_map(struct iris_hfi_device *device)
 				rc, device->res->reg_mappings.timer_iova,
 				device->res->reg_mappings.timer_phyaddr,
 				device->res->reg_mappings.timer_size);
-			return rc;
+			goto err_unmap;
 		}
+		device->hwfence_regs_mapped |= BIT(3);
 	}
+	return rc;
+
+err_unmap:
+	__hwfence_regs_unmap(device);
 	return rc;
 }
 
@@ -2281,25 +2305,29 @@ static int __hwfence_regs_unmap(struct iris_hfi_device *device)
 		return -EINVAL;
 	}
 
-	if (device->res->reg_mappings.ipclite_iova != 0) {
+	if (device->hwfence_regs_mapped & BIT(0)) {
 		iommu_unmap(cb->domain,
 			device->res->reg_mappings.ipclite_iova,
 			device->res->reg_mappings.ipclite_size);
+		device->hwfence_regs_mapped &= ~BIT(0);
 	}
-	if (device->res->reg_mappings.hwmutex_iova != 0) {
+	if (device->hwfence_regs_mapped & BIT(1)) {
 		iommu_unmap(cb->domain,
 			device->res->reg_mappings.hwmutex_iova,
 			device->res->reg_mappings.hwmutex_size);
+		device->hwfence_regs_mapped &= ~BIT(1);
 	}
-	if (device->res->reg_mappings.aon_iova != 0) {
+	if (device->hwfence_regs_mapped & BIT(2)) {
 		iommu_unmap(cb->domain,
 			device->res->reg_mappings.aon_iova,
 			device->res->reg_mappings.aon_size);
+		device->hwfence_regs_mapped &= ~BIT(2);
 	}
-	if (device->res->reg_mappings.timer_iova != 0) {
+	if (device->hwfence_regs_mapped & BIT(3)) {
 		iommu_unmap(cb->domain,
 			device->res->reg_mappings.timer_iova,
 			device->res->reg_mappings.timer_size);
+		device->hwfence_regs_mapped &= ~BIT(3);
 	}
 	return rc;
 }
@@ -2335,7 +2363,11 @@ static int iris_hfi_core_init(void *device)
 	dev->bus_vote.data_count = 1;
 	dev->bus_vote.data->power_mode = CVP_POWER_TURBO;
 
-	__hwfence_regs_map(dev);
+	rc = __hwfence_regs_map(dev);
+	if (rc) {
+		dprintk(CVP_ERR, "Failed to map hwfence registers: %d\n", rc);
+		goto err_load_fw;
+	}
 
 	rc = __power_on_init(dev);
 	if (rc) {
@@ -3935,8 +3967,8 @@ static int __init_bus(struct iris_hfi_device *device)
 		WARN(dev_get_drvdata(bus->dev), "%s's drvdata already set\n",
 				dev_name(bus->dev));
 		dev_set_drvdata(bus->dev, device);
-		bus->client = icc_get_by_id(&device->res->pdev->dev,
-				bus->master, bus->slave);
+		bus->client = of_icc_get_by_index(&device->res->pdev->dev,
+						   bus->icc_index);
 		if (IS_ERR_OR_NULL(bus->client)) {
 			rc = PTR_ERR(bus->client) ?: -EBADHANDLE;
 			dprintk(CVP_ERR, "Failed to register bus %s: %d\n",

@@ -514,6 +514,7 @@ static int msm_cvp_populate_bus(struct device *dev,
 	bus = &buses->bus_tbl[buses->count];
 
 	memset(bus, 0x0, sizeof(struct bus_info));
+	bus->icc_index = buses->count;
 
 	rc = of_property_read_string(dev->of_node, "label", &temp_name);
 	if (rc) {

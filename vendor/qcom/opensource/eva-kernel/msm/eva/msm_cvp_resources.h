@@ -70,6 +70,7 @@ struct clock_set {
 
 struct bus_info {
 	char *name;
+	u32 icc_index;
 	int master;
 	int slave;
 	unsigned int range[2];

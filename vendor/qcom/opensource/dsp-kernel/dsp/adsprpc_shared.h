@@ -530,6 +530,12 @@ struct fastrpc_tx_msg {
 	uint64_t xo_time_in_us; /* XO Timestamp (in us) of sent message */
 	uint64_t xo_time_in_us_interrupted; /* XO Timestamp (in us) of interrupted ctx */
 	uint64_t xo_time_in_us_restored; /* XO Timestamp (in us) of restored ctx */
+	char comm[TASK_COMM_LEN]; /* Caller process name */
+	uint32_t pd;            /* FastRPC remote PD type */
+	uint32_t pd_type;       /* FastRPC session pd-type */
+	uint8_t arg_count;      /* Number of captured argument pages */
+	uint64_t arg_addr[4];   /* First argument page addresses sent to DSP */
+	uint64_t arg_size[4];   /* First argument page sizes sent to DSP */
 };
 
 struct fastrpc_rx_msg {
