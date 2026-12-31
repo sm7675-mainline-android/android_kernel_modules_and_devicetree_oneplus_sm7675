@@ -131,12 +131,10 @@ static inline void kgsl_timeline_put(struct kgsl_timeline *timeline)
  * should wait until all timelines have expired
  *
  * Give a list of &struct kgsl_timeline_val entries, create a dma-fence-array
- * containing fences for each timeline/seqno pair. If @any is set the
- * dma-fence-array will be set to expire if any of the encapsulated timeline
- * fences expire.  If @any is false, then the fence will wait for ALL of the
- * encapsulated timeline fences to expire.
+ * containing fences for each timeline/seqno pair. The array signals when all
+ * encapsulated timeline fences signal.
  */
 struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
-		u64 timelines, u32 count, u64 usize, bool any);
+		u64 timelines, u32 count, u64 usize);
 
 #endif

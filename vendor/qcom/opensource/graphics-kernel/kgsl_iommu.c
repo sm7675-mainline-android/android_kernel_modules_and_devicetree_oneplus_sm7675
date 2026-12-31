@@ -245,17 +245,12 @@ static int _iopgtbl_unmap_pages(struct kgsl_iommu_pt *pt, u64 gpuaddr,
 		size_t ret, size_to_unmap, remaining, pgcount;
 
 		remaining = (size - unmapped);
-		size_to_unmap = iommu_pgsize(pt->info.cfg.pgsize_bitmap,
+		size_to_unmap = iommu_pgsize(pt->info.pgsize_bitmap,
 				gpuaddr, gpuaddr, remaining, &pgcount);
 		if (size_to_unmap == 0)
 			break;
-#if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
-		ret = qcom_arm_lpae_unmap_pages(ops, gpuaddr, size_to_unmap,
-				pgcount, NULL);
-#else
 		ret = ops->unmap_pages(ops, gpuaddr, size_to_unmap,
 				pgcount, NULL);
-#endif
 		if (ret == 0)
 			break;
 
@@ -325,39 +320,39 @@ static size_t _iopgtbl_map_sg(struct kgsl_iommu_pt *pt, u64 gpuaddr,
 	struct scatterlist *sg;
 	size_t mapped = 0;
 	u64 addr = gpuaddr;
-	int ret, i;
-
-#if (KERNEL_VERSION(6, 1, 0) <= LINUX_VERSION_CODE)
-	if (IS_ENABLED(CONFIG_IOMMU_IO_PGTABLE_LPAE)) {
-		ret = qcom_arm_lpae_map_sg(ops, addr, sgt->sgl, sgt->nents, prot,
-			GFP_KERNEL, &mapped);
-#else
-	if (ops->map_sg) {
-		ret = ops->map_sg(ops, addr, sgt->sgl, sgt->nents, prot,
-			GFP_KERNEL, &mapped);
-#endif
-		if (ret) {
-			_iopgtbl_unmap(pt, gpuaddr, mapped);
-			return 0;
-		}
-		return mapped;
-	}
+	int i;
 
 	for_each_sg(sgt->sgl, sg, sgt->nents, i) {
-		size_t size = sg->length, map_size = 0;
+		size_t remaining = sg->length;
 		phys_addr_t phys = sg_phys(sg);
 
-		ret = ops->map_pages(ops, addr, phys, PAGE_SIZE, size >> PAGE_SHIFT,
-				     prot, GFP_KERNEL, &map_size);
-		if (ret) {
-			_iopgtbl_unmap(pt, gpuaddr, mapped);
-			return 0;
+		while (remaining) {
+			size_t pgsize, pgcount, map_size = 0;
+			int ret;
+
+			pgsize = iommu_pgsize(pt->info.pgsize_bitmap,
+					addr, phys, remaining, &pgcount);
+			if (!pgsize)
+				goto err;
+
+			ret = ops->map_pages(ops, addr, phys, pgsize,
+					pgcount, prot, GFP_KERNEL, &map_size);
+			if (ret || !map_size)
+				goto err;
+
+			addr += map_size;
+			phys += map_size;
+			remaining -= map_size;
+			mapped += map_size;
 		}
-		addr += size;
-		mapped += map_size;
 	}
 
 	return mapped;
+
+err:
+	if (mapped)
+		_iopgtbl_unmap(pt, gpuaddr, mapped);
+	return 0;
 }
 
 static void kgsl_iommu_send_tlb_hint(struct kgsl_mmu *mmu, bool hint)
@@ -502,8 +497,11 @@ static int kgsl_iopgtbl_map(struct kgsl_pagetable *pagetable,
 			prot);
 	}
 
-	if (mapped == 0)
+	if (mapped != memdesc->size) {
+		if (mapped)
+			_iopgtbl_unmap(pt, memdesc->gpuaddr, mapped);
 		return -ENOMEM;
+	}
 
 	padding = kgsl_memdesc_footprint(memdesc) - mapped;
 
@@ -1033,12 +1031,15 @@ static void kgsl_iommu_print_fault(struct kgsl_mmu *mmu,
 		(flags & IOMMU_FAULT_WRITE) ? "write" : "read", fault_type);
 
 	if (gpudev->iommu_fault_block) {
+		u32 fsynr0 = KGSL_IOMMU_GET_CTX_REG(ctxt,
+			KGSL_IOMMU_CTX_FSYNR0);
 		u32 fsynr1 = KGSL_IOMMU_GET_CTX_REG(ctxt,
 			KGSL_IOMMU_CTX_FSYNR1);
 
 		dev_crit(device->dev,
-			"FAULTING BLOCK: %s\n",
-			gpudev->iommu_fault_block(device, fsynr1));
+			"FAULTING BLOCK: %s (fsynr0=0x%x fsynr1=0x%x)\n",
+			gpudev->iommu_fault_block(device, fsynr1),
+			fsynr0, fsynr1);
 	}
 
 	/* Don't print the debug if this is a permissions fault */
@@ -1327,7 +1328,7 @@ static void kgsl_iommu_destroy_pagetable(struct kgsl_pagetable *pagetable)
 {
 	struct kgsl_iommu_pt *pt = to_iommu_pt(pagetable);
 
-	qcom_free_io_pgtable_ops(pt->pgtbl_ops);
+	free_io_pgtable_ops(pt->pgtbl_ops);
 	kfree(pt);
 }
 
@@ -1396,16 +1397,15 @@ static int kgsl_iopgtbl_alloc(struct kgsl_iommu_context *ctx, struct kgsl_iommu_
 	if (!cfg)
 		return -ENODEV;
 
-	pt->info = adreno_smmu->pgtbl_info;
-	pt->info.cfg = *cfg;
-	pt->info.cfg.quirks &= ~IO_PGTABLE_QUIRK_ARM_TTBR1;
-	pt->info.cfg.tlb = &kgsl_iopgtbl_tlb_ops;
-	pt->pgtbl_ops = qcom_alloc_io_pgtable_ops(QCOM_ARM_64_LPAE_S1, &pt->info, domain);
+	pt->info = *cfg;
+	pt->info.quirks &= ~IO_PGTABLE_QUIRK_ARM_TTBR1;
+	pt->info.tlb = &kgsl_iopgtbl_tlb_ops;
+	pt->pgtbl_ops = alloc_io_pgtable_ops(ARM_64_LPAE_S1, &pt->info, domain);
 
 	if (!pt->pgtbl_ops)
 		return -ENOMEM;
 
-	pt->ttbr0 = pt->info.cfg.arm_lpae_s1_cfg.ttbr;
+	pt->ttbr0 = io_pgtable_ops_to_pgtable(pt->pgtbl_ops)->cfg.arm_lpae_s1_cfg.ttbr;
 
 	return 0;
 }
@@ -2373,6 +2373,13 @@ static int kgsl_iommu_setup_context(struct kgsl_mmu *mmu,
 
 	/* Create a new context */
 	context->domain = iommu_paging_domain_alloc(&context->pdev->dev);
+	if (IS_ERR(context->domain)) {
+		ret = PTR_ERR(context->domain);
+		context->domain = NULL;
+		dev_err(&context->pdev->dev,
+			"Unable to allocate %s IOMMU domain: %d\n", name, ret);
+		return ret;
+	}
 	if (!context->domain) {
 		/*FIXME: Put back the pdev here? */
 		return -ENODEV;
@@ -2458,13 +2465,13 @@ static int iommu_probe_user_context(struct kgsl_device *device,
 	pt = to_iommu_pt(mmu->defaultpagetable);
 
 	/* Enable TTBR0 on the default and LPAC contexts */
-	kgsl_iommu_set_ttbr0(&iommu->user_context, mmu, &pt->info.cfg);
+	kgsl_iommu_set_ttbr0(&iommu->user_context, mmu, &pt->info);
 
 	ret = kgsl_set_smmu_aperture(device, &iommu->user_context);
 	if (ret)
 		goto err;
 
-	kgsl_iommu_set_ttbr0(&iommu->lpac_context, mmu, &pt->info.cfg);
+	kgsl_iommu_set_ttbr0(&iommu->lpac_context, mmu, &pt->info);
 
 	ret = kgsl_set_smmu_lpac_aperture(device, &iommu->lpac_context);
 	if (ret < 0) {
@@ -2513,7 +2520,17 @@ static int iommu_probe_secure_context(struct kgsl_device *device,
 	context->pdev = pdev;
 	ratelimit_default_init(&context->ratelimit);
 
+	/* The secure context also uses the Adreno SMMU GPU SID. */
+	dev_set_drvdata(&pdev->dev, &context->adreno_smmu);
+
 	context->domain = iommu_paging_domain_alloc(&context->pdev->dev);
+	if (IS_ERR(context->domain)) {
+		ret = PTR_ERR(context->domain);
+		context->domain = NULL;
+		dev_err(&context->pdev->dev,
+			"Unable to allocate secure IOMMU domain: %d\n", ret);
+		return ret;
+	}
 	if (!context->domain) {
 		/* FIXME: put away the device */
 		return -ENODEV;

@@ -835,15 +835,18 @@ static void gen7_hwsched_init_ucode_regs(struct adreno_device *adreno_dev)
 static int gen7_hwsched_gpu_boot(struct adreno_device *adreno_dev)
 {
 	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
+	const char *stage = "mmu-start";
 	int ret;
 
 	ret = kgsl_mmu_start(device);
 	if (ret)
 		goto err;
 
+	stage = "gmu-oob";
 	ret = gen7_gmu_oob_set(device, oob_gpu);
 	if (ret)
 		goto err;
+	stage = "gpu-start";
 
 	/* Clear the busy_data stats - we're starting over from scratch */
 	memset(&adreno_dev->busy_data, 0, sizeof(adreno_dev->busy_data));
@@ -862,6 +865,7 @@ static int gen7_hwsched_gpu_boot(struct adreno_device *adreno_dev)
 
 	gen7_hwsched_init_ucode_regs(adreno_dev);
 
+	stage = "boot-sequence";
 	ret = gen7_hwsched_boot_gpu(adreno_dev);
 	if (ret)
 		goto err;
@@ -883,6 +887,10 @@ static int gen7_hwsched_gpu_boot(struct adreno_device *adreno_dev)
 	 */
 	clear_bit(ADRENO_DEVICE_FORCE_COLDBOOT, &adreno_dev->priv);
 err:
+	if (ret)
+		dev_err_ratelimited(device->dev,
+			"GPU boot stage=%s failed: rc=%d comm=%s pid=%d\n",
+			stage, ret, current->comm, task_pid_nr(current));
 	gen7_gmu_oob_clear(device, oob_gpu);
 
 	if (ret)

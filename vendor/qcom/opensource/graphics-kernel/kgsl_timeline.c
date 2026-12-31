@@ -22,11 +22,18 @@ struct kgsl_timeline_fence {
 	struct list_head node;
 };
 
-struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
-		u64 timelines, u32 count, u64 usize, bool any)
+static void kgsl_put_timeline_fences(struct dma_fence **fences, u32 count)
+{
+	for (u32 index = 0; index < count; index++)
+		dma_fence_put(fences[index]);
+
+	kfree(fences);
+}
+
+static struct dma_fence **kgsl_get_timeline_fences(struct kgsl_device *device,
+		u64 timelines, u32 count, u64 usize)
 {
 	void __user *uptr = u64_to_user_ptr(timelines);
-	struct dma_fence_array *array;
 	struct dma_fence **fences;
 	int i, ret = 0;
 
@@ -70,6 +77,22 @@ struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
 		uptr += usize;
 	}
 
+	return fences;
+err:
+	kgsl_put_timeline_fences(fences, i);
+	return ERR_PTR(ret);
+}
+
+struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
+		u64 timelines, u32 count, u64 usize)
+{
+	struct dma_fence_array *array;
+	struct dma_fence **fences;
+
+	fences = kgsl_get_timeline_fences(device, timelines, count, usize);
+	if (IS_ERR(fences))
+		return ERR_CAST(fences);
+
 	/* No need for a fence array for only one fence */
 	if (count == 1) {
 		struct dma_fence *fence = fences[0];
@@ -79,20 +102,13 @@ struct dma_fence *kgsl_timelines_to_fence_array(struct kgsl_device *device,
 	}
 
 	array = dma_fence_array_create(count, fences,
-		dma_fence_context_alloc(1), 0, any);
+		dma_fence_context_alloc(1), 0);
 
 	if (array)
 		return &array->base;
 
-	ret = -ENOMEM;
-err:
-	for (i = 0; i < count; i++) {
-		if (!IS_ERR_OR_NULL(fences[i]))
-			dma_fence_put(fences[i]);
-	}
-
-	kfree(fences);
-	return ERR_PTR(ret);
+	kgsl_put_timeline_fences(fences, count);
+	return ERR_PTR(-ENOMEM);
 }
 
 void kgsl_timeline_destroy(struct kref *kref)
@@ -395,7 +411,6 @@ long kgsl_ioctl_timeline_wait(struct kgsl_device_private *dev_priv,
 {
 	struct kgsl_device *device = dev_priv->device;
 	struct kgsl_timeline_wait *param = data;
-	struct dma_fence *fence;
 	unsigned long timeout;
 	signed long ret;
 
@@ -405,13 +420,6 @@ long kgsl_ioctl_timeline_wait(struct kgsl_device_private *dev_priv,
 
 	if (param->padding)
 		return -EINVAL;
-
-	fence = kgsl_timelines_to_fence_array(device, param->timelines,
-		param->count, param->timelines_size,
-		(param->flags == KGSL_TIMELINE_WAIT_ANY));
-
-	if (IS_ERR(fence))
-		return PTR_ERR(fence);
 
 	if (param->tv_sec >= KTIME_SEC_MAX)
 		timeout = MAX_SCHEDULE_TIMEOUT;
@@ -423,21 +431,34 @@ long kgsl_ioctl_timeline_wait(struct kgsl_device_private *dev_priv,
 
 	trace_kgsl_timeline_wait(param->flags, param->tv_sec, param->tv_nsec);
 
-	/* secs.nsecs to jiffies */
-	if (!timeout)
-		ret = dma_fence_is_signaled(fence) ? 0 : -EBUSY;
-	else {
-		ret = dma_fence_wait_timeout(fence, true, timeout);
+	if (param->flags == KGSL_TIMELINE_WAIT_ANY) {
+		struct dma_fence **fences;
 
-		if (!ret)
-			ret = -ETIMEDOUT;
-		else if (ret > 0)
-			ret = 0;
+		fences = kgsl_get_timeline_fences(device, param->timelines,
+				param->count, param->timelines_size);
+		if (IS_ERR(fences))
+			return PTR_ERR(fences);
+
+		ret = dma_fence_wait_any_timeout(fences, param->count, true,
+				timeout, NULL);
+		kgsl_put_timeline_fences(fences, param->count);
+	} else {
+		struct dma_fence *fence;
+
+		fence = kgsl_timelines_to_fence_array(device, param->timelines,
+				param->count, param->timelines_size);
+		if (IS_ERR(fence))
+			return PTR_ERR(fence);
+
+		ret = timeout ? dma_fence_wait_timeout(fence, true, timeout) :
+				dma_fence_is_signaled(fence);
+		dma_fence_put(fence);
 	}
 
-	dma_fence_put(fence);
+	if (!ret)
+		return timeout ? -ETIMEDOUT : -EBUSY;
 
-	return ret;
+	return ret < 0 ? ret : 0;
 }
 
 long kgsl_ioctl_timeline_query(struct kgsl_device_private *dev_priv,

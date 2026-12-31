@@ -4345,11 +4345,18 @@ struct kgsl_mem_entry *gpumem_alloc_entry(
 
 	ret = kgsl_allocate_user(device, &entry->memdesc,
 		size, flags, 0);
-	if (ret != 0)
+	if (ret != 0) {
+		dev_err_ratelimited(device->dev,
+				"gpuobj alloc failed: pid=%d size=%llu flags=0x%llx ret=%d\n",
+				pid_nr(private->pid), size, flags, ret);
 		goto err;
+	}
 
 	ret = kgsl_mem_entry_attach_and_map(device, private, entry);
 	if (ret != 0) {
+		dev_err_ratelimited(device->dev,
+				"gpuobj map failed: pid=%d size=%llu flags=0x%llx ret=%d\n",
+				pid_nr(private->pid), size, flags, ret);
 		kgsl_sharedmem_free(&entry->memdesc);
 		goto err;
 	}
@@ -4846,7 +4853,7 @@ static unsigned long set_svm_area(struct file *file,
 	 * ensures that the address we want gets checked
 	 */
 	ret = __get_unmapped_area(NULL, addr, len, 0,
-		flags & MAP_FIXED, 0);
+		flags & MAP_FIXED, EMPTY_VMA_FLAGS);
 
 	/* If it passes, attempt to set the region in the SVM */
 	if (!IS_ERR_VALUE(ret))
@@ -4946,7 +4953,7 @@ kgsl_get_unmapped_area(struct file *file, unsigned long addr,
 	}
 
 	if (!kgsl_memdesc_use_cpu_map(&entry->memdesc)) {
-		val = __get_unmapped_area(NULL, addr, len, 0, flags, 0);
+		val = __get_unmapped_area(NULL, addr, len, 0, flags, EMPTY_VMA_FLAGS);
 		if (IS_ERR_VALUE(val))
 			dev_err_ratelimited(device->dev,
 					       "get_unmapped_area: pid %d addr %lx pgoff %lx len %ld failed error %d\n",

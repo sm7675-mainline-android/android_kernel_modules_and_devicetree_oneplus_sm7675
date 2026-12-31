@@ -1410,7 +1410,8 @@ void kgsl_unmap_and_put_gpuaddr(struct kgsl_memdesc *memdesc)
 	 * the IOMMU driver will BUG later if we reallocated the address and
 	 * tried to map it
 	 */
-	if (!kgsl_memdesc_is_reclaimed(memdesc) &&
+	if ((memdesc->priv & KGSL_MEMDESC_MAPPED) &&
+		!kgsl_memdesc_is_reclaimed(memdesc) &&
 		kgsl_mmu_unmap(memdesc->pagetable, memdesc))
 		return;
 

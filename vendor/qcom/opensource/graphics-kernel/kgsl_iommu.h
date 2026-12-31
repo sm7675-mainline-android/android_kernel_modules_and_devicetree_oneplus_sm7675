@@ -8,7 +8,6 @@
 
 #include <linux/adreno-smmu-priv.h>
 #include <linux/io-pgtable.h>
-#include <linux/qcom-io-pgtable.h>
 /*
  * These defines control the address range for allocations that
  * are mapped into all pagetables.
@@ -192,7 +191,7 @@ struct kgsl_iommu_pt {
 	u64 ttbr0;
 
 	struct io_pgtable_ops *pgtbl_ops;
-	struct qcom_io_pgtable_info info;
+	struct io_pgtable_cfg info;
 };
 
 /**
