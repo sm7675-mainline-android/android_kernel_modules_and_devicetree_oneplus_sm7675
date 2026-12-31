@@ -164,13 +164,21 @@ static void syna_spi_hw_reset(struct syna_hw_interface *hw_if)
 		rst->reset_active_ms, rst->reset_delay_ms);
 	if (rst->reset_gpio >= 0) {
 		syna_pal_mutex_lock(&rst->reset_en_mutex);
-		LOGI("hw reset start\n");
+		LOGI("hw reset start: gpio=%d active=%u active_ms=%u delay_ms=%u\n",
+			rst->reset_gpio, rst->reset_on_state,
+			rst->reset_active_ms, rst->reset_delay_ms);
+		LOGI("hw reset: assert begin\n");
 		gpio_set_value(rst->reset_gpio, rst->reset_on_state);
+		LOGI("hw reset: assert done\n");
 		syna_pal_sleep_ms(rst->reset_active_ms);
+		LOGI("hw reset: active interval done\n");
+		LOGI("hw reset: deassert begin\n");
 		gpio_set_value(rst->reset_gpio, !rst->reset_on_state);
+		LOGI("hw reset: deassert done\n");
 		syna_pal_sleep_ms(rst->reset_delay_ms);
-		LOGI("hw reset end\n");
+		LOGI("hw reset: recovery delay done\n");
 		syna_pal_mutex_unlock(&rst->reset_en_mutex);
+		LOGI("hw reset end\n");
 	}
 }
 

@@ -1012,9 +1012,6 @@ static int ak09970_i2c_probe(struct i2c_client *client, const struct i2c_device_
 	struct oplus_dhall_chip *chip = NULL;
 	struct extcon_dev_data	*hall_dev = NULL;
 	int err = 0;
-#if IS_ENABLED(CONFIG_DRM_OPLUS_PANEL_NOTIFY) || IS_ENABLED(CONFIG_QCOM_PANEL_EVENT_NOTIFIER)
-	u8 retry;
-#endif
 
 	TRI_KEY_LOG("call \n");
 
@@ -1043,24 +1040,14 @@ static int ak09970_i2c_probe(struct i2c_client *client, const struct i2c_device_
 
 /* ts check panel dt */
 #if IS_ENABLED(CONFIG_DRM_OPLUS_PANEL_NOTIFY) || IS_ENABLED(CONFIG_QCOM_PANEL_EVENT_NOTIFIER)
-	/* get spi of_node from spi_register_driver */
-	for(retry = 0; retry < 10; retry++) {
-		hall_dev->active_panel = trikey_dev_get_panel(chip->client->dev.of_node);
-		if (hall_dev->active_panel) {
-			TRI_KEY_ERR("Success to get panel info\n");
-			break;
-		}
-		msleep(500);
+	hall_dev->active_panel = trikey_dev_get_panel(chip->client->dev.of_node);
+	if (!hall_dev->active_panel) {
+		TRI_KEY_ERR("panel not ready, defer probe\n");
+		i2c_set_clientdata(client, NULL);
+		kfree(hall_dev);
+		return -EPROBE_DEFER;
 	}
-
-	if (retry == 10) {
-		TRI_KEY_ERR("ts check panel dt failed\n");
-		if (hall_dev) {
-			kfree(hall_dev);
-			hall_dev = NULL;
-		}
-		return -EPROBE_DEFER; /* retry */
-	}
+	TRI_KEY_ERR("Success to get panel info\n");
 #endif
 	if (!IS_ERR_OR_NULL(chip->pctrl) && !IS_ERR_OR_NULL(chip->irq_state)) {
 		TRI_KEY_ERR("set irq gpio input high.\n");

@@ -7,12 +7,8 @@
 #include <linux/init.h>
 #include <linux/types.h>
 #include <linux/version.h>
+#include <linux/utsname.h>
 #include <soc/oplus/system/oplus_project.h>
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-#include <../drivers/soc/qcom/debug_symbol.h>
-#else
-#include <linux/android_debug_symbols.h>
-#endif
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/errno.h>
@@ -40,11 +36,9 @@ static char pcb_version[8];
 static char rf_version[8];
 
 const char *platform_name;
-const char *kernel_version;
+static char kernel_version[64];
 
 extern char serial_no[];
-
-static char zero_buf[DEVICE_INFO_BUFFER_SIZE] = {'\0'};
 
 struct persistent_ram_buffer {
 	uint32_t start;
@@ -140,14 +134,19 @@ static void persistent_ram_init(void)
 {
 	struct persistent_ram_buffer *buffer = device_info_ramzone.buffer;
 	size_t size = device_info_ramzone.device_info_size;
+
 	buffer->start = 0;
-	memset(zero_buf, ' ', sizeof(zero_buf));
-	memcpy_toio(buffer->data, zero_buf, size);
+	memset_io(buffer->data, ' ', size);
 }
 
 static void persistent_ram_update(const void *s, unsigned int count)
 {
 	struct persistent_ram_buffer *buffer = device_info_ramzone.buffer;
+
+	if (!s || !count || buffer->start >= device_info_ramzone.device_info_size)
+		return;
+	if (count > device_info_ramzone.device_info_size - buffer->start)
+		count = device_info_ramzone.device_info_size - buffer->start;
 	memcpy_toio(buffer->data + buffer->start, s, count);
 	buffer->start += count;
 }
@@ -159,6 +158,8 @@ static void pstore_write_device_info(const char *s, unsigned int c)
 		pr_err("device_info_ramzone state error!\n");
 		return;
 	}
+	if (!s || !c || buffer->start >= device_info_ramzone.device_info_size)
+		return;
 	if (c > device_info_ramzone.device_info_size)
 		c = device_info_ramzone.device_info_size;
 	if (buffer->start + c > device_info_ramzone.device_info_size)
@@ -193,15 +194,16 @@ static void board_hw_info_init(void)
 	scnprintf(rf_version, sizeof(rf_version), "%d", get_Modem_Version());
 
 	platform_name = get_machine_name();
-        #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
-        kernel_version = DEBUG_SYMBOL_LOOKUP(linux_banner);
-        #else
-        kernel_version = android_debug_symbol(ADS_LINUX_BANNER);
-        #endif
+	scnprintf(kernel_version, sizeof(kernel_version), "%s",
+		init_utsname()->release);
 }
 
 static void write_device_info(const char *key, const char *value)
 {
+	if (!key || !value) {
+		pr_err("invalid device info field: key=%px value=%px\n", key, value);
+		return;
+	}
 	pstore_write_device_info(key, strlen(key));
 	pstore_write_device_info(": ", 2);
 	pstore_write_device_info(value, strlen(value));
@@ -280,9 +282,7 @@ static int dump_device_info_probe(struct platform_device *pdev)
 	   write_device_info("soc version", platform_name);
         }
 
-        if (kernel_version != NULL) {
-	   write_device_info("kernel version", kernel_version);
-        }
+	write_device_info("kernel version", kernel_version);
 
 	return 0;
 

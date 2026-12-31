@@ -13,7 +13,7 @@
 #include <linux/fs.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
-#include "../../../../fs/proc/internal.h"
+#include <linux/proc_fs.h>
 #include <linux/gpio.h>
 #include <asm/uaccess.h>
 #include <linux/delay.h>
@@ -388,6 +388,7 @@ EXPORT_SYMBOL(register_device_proc_for_emmc);
 int register_device_proc(char *name, char *version, char *vendor)
 {
 	struct manufacture_info *info;
+	int ret;
 
 	if (!g_parent) {
 		return -ENOMEM;
@@ -415,7 +416,13 @@ int register_device_proc(char *name, char *version, char *vendor)
 		memcpy(info->manufacture, vendor, strlen(vendor) > 31?31:strlen(vendor));
 	}
 
-	return register_devinfo(name, info);
+	ret = register_devinfo(name, info);
+	if (ret) {
+		kfree(info->version);
+		kfree(info->manufacture);
+		kfree(info);
+	}
+	return ret;
 }
 EXPORT_SYMBOL(register_device_proc);
 
