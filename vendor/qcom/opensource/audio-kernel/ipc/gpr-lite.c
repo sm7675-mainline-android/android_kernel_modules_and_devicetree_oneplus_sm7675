@@ -23,6 +23,7 @@
 #include <linux/rpmsg.h>
 #include <linux/of.h>
 #include <linux/version.h>
+#include <linux/wait.h>
 
 #include <soc/snd_event.h>
 #include <dsp/audio_notifier.h>
@@ -52,6 +53,7 @@ struct gpr {
 };
 
 static struct gpr_q6 q6;
+static DECLARE_WAIT_QUEUE_HEAD(q6_ready_wait);
 static struct gpr *gpr_priv;
 
 enum gpr_subsys_state gpr_get_q6_state(void)
@@ -59,6 +61,14 @@ enum gpr_subsys_state gpr_get_q6_state(void)
 	return atomic_read(&q6.q6_state);
 }
 EXPORT_SYMBOL(gpr_get_q6_state);
+
+enum gpr_subsys_state gpr_wait_for_q6_ready(unsigned long timeout)
+{
+	wait_event_timeout(q6_ready_wait,
+			   gpr_get_q6_state() == GPR_SUBSYS_LOADED, timeout);
+	return gpr_get_q6_state();
+}
+EXPORT_SYMBOL_GPL(gpr_wait_for_q6_ready);
 
 enum gpr_subsys_state gpr_get_modem_state(void)
 {
@@ -197,6 +207,8 @@ int gpr_set_q6_state(enum gpr_subsys_state state)
 	if (state < GPR_SUBSYS_DOWN || state > GPR_SUBSYS_LOADED)
 		return -EINVAL;
 	atomic_set(&q6.q6_state, state);
+	if (state == GPR_SUBSYS_LOADED)
+		wake_up_all(&q6_ready_wait);
 	return 0;
 }
 EXPORT_SYMBOL(gpr_set_q6_state);
@@ -559,6 +571,8 @@ static int gpr_probe(struct rpmsg_device *rpdev)
 		return ret;
 	}
 
+	if (gpr_priv->dest_domain_id == GPR_DOMAIN_ADSP)
+		gpr_set_q6_state(GPR_SUBSYS_DOWN);
 	of_register_gpr_devices(dev);
 
 	INIT_WORK(&gpr_priv->notifier_reg_work, gpr_notifier_register);
@@ -589,7 +603,9 @@ static int gpr_remove_device(struct device *dev, void *null)
 static void gpr_remove(struct rpmsg_device *rpdev)
 {
 	struct device *dev = &rpdev->dev;
+	struct gpr *gpr = dev_get_drvdata(dev);
 
+	cancel_work_sync(&gpr->notifier_reg_work);
 	wakeup_source_unregister(gpr_priv->wsource);
 	snd_event_client_deregister(&rpdev->dev);
 	dev_info(dev, "%s: deregistering via subsys_notif_register for domain_id(%d)",
@@ -597,6 +613,7 @@ static void gpr_remove(struct rpmsg_device *rpdev)
 	if (GPR_DOMAIN_ADSP == gpr_priv->dest_domain_id)
 	{
 		gpr_subsys_notif_deregister("gpr_adsp");
+		gpr_set_q6_state(GPR_SUBSYS_DOWN);
 	}
 	else if(GPR_DOMAIN_MODEM == gpr_priv->dest_domain_id)
 	{

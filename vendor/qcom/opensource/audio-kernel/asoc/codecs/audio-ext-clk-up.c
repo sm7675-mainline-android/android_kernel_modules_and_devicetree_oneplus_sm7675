@@ -697,10 +697,6 @@ static int audio_ref_clk_probe(struct platform_device *pdev)
 #endif
 	}
 
-        dev_dbg(&pdev->dev, "%s: PRM2 ext-clk freq: %d, lpass clk_id: %d, clk_src: %d\n",
-                        __func__, clk_priv->prm_clk_cfg.clk_freq_in_hz,
-                        clk_priv->prm_clk_cfg.clk_id, clk_priv->clk_src);
-
 	platform_set_drvdata(pdev, clk_priv);
 
 	ret = of_property_read_string(pdev->dev.of_node, "pmic-clock-names",

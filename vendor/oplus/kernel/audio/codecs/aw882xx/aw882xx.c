@@ -79,11 +79,11 @@ static void aw882xx_component_unregister(struct device *dev)
  ******************************************************/
 #ifdef AW_KERNEL_VER_OVER_4_19_1
 static struct aw_componet_codec_ops aw_componet_codec_ops = {
-	.kcontrol_codec = snd_soc_kcontrol_component,
+	.kcontrol_codec = snd_soc_dapm_kcontrol_to_component,
 	.codec_get_drvdata = snd_soc_component_get_drvdata,
 	.add_codec_controls = snd_soc_add_component_controls,
 	.unregister_codec = aw882xx_component_unregister,
-	.register_codec = snd_soc_register_component,
+	.register_codec = snd_soc_register_component_d,
 };
 #else
 static struct aw_componet_codec_ops aw_componet_codec_ops = {

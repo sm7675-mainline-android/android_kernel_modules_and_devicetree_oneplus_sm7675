@@ -8,7 +8,7 @@
 #include <linux/types.h>
 #include <linux/of.h>
 
-#if IS_ENABLED(CONFIG_MSM_CDC_PINCTRL)
+#if defined(CONFIG_MSM_CDC_PINCTRL) || IS_ENABLED(CONFIG_MSM_CDC_PINCTRL)
 extern int msm_cdc_pinctrl_select_sleep_state(struct device_node *np);
 extern int msm_cdc_pinctrl_select_active_state(struct device_node *np);
 extern int msm_cdc_pinctrl_select_alt_active_state(struct device_node *np);

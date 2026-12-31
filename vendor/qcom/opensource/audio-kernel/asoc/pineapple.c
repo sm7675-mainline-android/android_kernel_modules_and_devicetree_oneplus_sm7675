@@ -9,6 +9,7 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
@@ -125,9 +126,13 @@ struct msm_asoc_mach_data {
 #ifdef CONFIG_SND_SOC_OPLUS_PA_MANAGER
 	int pa_manager;
 #endif /* CONFIG_SND_SOC_OPLUS_PA_MANAGER */
+	struct snd_soc_card *card;
+	struct work_struct online_work;
+	struct mutex status_lock;
+	bool online_requested;
+	bool online;
 };
 
-static bool is_initial_boot;
 static bool codec_reg_done;
 static struct snd_soc_card snd_soc_card_pineapple_msm;
 static int dmic_0_1_gpio_cnt;
@@ -1569,6 +1574,46 @@ static const struct of_device_id pineapple_asoc_machine_of_match[]  = {
 	{},
 };
 
+static void pineapple_card_online_work(struct work_struct *work)
+{
+	struct msm_asoc_mach_data *pdata =
+		container_of(work, struct msm_asoc_mach_data, online_work);
+	struct snd_soc_card *card = pdata->card;
+
+	snd_soc_card_mutex_lock(card);
+	mutex_lock(&pdata->status_lock);
+	if (pdata->online_requested && !pdata->online &&
+	    snd_soc_card_is_instantiated(card)) {
+		pdata->online = true;
+		dev_info(card->dev, "ASoC: %s instantiated, notifying ONLINE\n",
+			 card->name);
+		snd_card_notify_user(SND_CARD_STATUS_ONLINE);
+	}
+	mutex_unlock(&pdata->status_lock);
+	snd_soc_card_mutex_unlock(card);
+}
+
+static void pineapple_card_request_online(struct msm_asoc_mach_data *pdata)
+{
+	mutex_lock(&pdata->status_lock);
+	pdata->online_requested = true;
+	schedule_work(&pdata->online_work);
+	mutex_unlock(&pdata->status_lock);
+}
+
+static int pineapple_card_remove(struct snd_soc_card *card)
+{
+	struct msm_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
+
+	mutex_lock(&pdata->status_lock);
+	if (pdata->online) {
+		pdata->online = false;
+		snd_card_notify_user(SND_CARD_STATUS_OFFLINE);
+	}
+	mutex_unlock(&pdata->status_lock);
+	return 0;
+}
+
 static int msm_snd_card_late_probe(struct snd_soc_card *card)
 {
 	struct snd_soc_component *component = NULL;
@@ -1582,7 +1627,8 @@ static int msm_snd_card_late_probe(struct snd_soc_card *card)
 	if (!pdata)
 		return -EINVAL;
 
-	if (pdata->wcd_disabled)
+	schedule_work(&pdata->online_work);
+	if (card == &snd_soc_card_stub_msm || pdata->wcd_disabled)
 		return 0;
 
 	rtd = snd_soc_get_pcm_runtime(card, &card->dai_link[0]);
@@ -1795,8 +1841,8 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev, int w
 	if (card) {
 		card->dai_link = dailink;
 		card->num_links = total_links;
-		if (!strcmp(match->data, "codec"))
-			card->late_probe = msm_snd_card_late_probe;
+		card->late_probe = msm_snd_card_late_probe;
+		card->remove = pineapple_card_remove;
 	}
 
 	return card;
@@ -2413,14 +2459,12 @@ static int pineapple_ssr_enable(struct device *dev, void *data)
 		dev_dbg(dev, "%s: TODO \n", __func__);
 	}
 
-	snd_card_notify_user(SND_CARD_STATUS_ONLINE);
-	dev_dbg(dev, "%s: setting snd_card to ONLINE\n", __func__);
-
 	pdata = snd_soc_card_get_drvdata(card);
 	if (!pdata) {
 		dev_dbg(dev, "%s: pdata is NULL \n", __func__);
 		goto err;
 	}
+	pineapple_card_request_online(pdata);
 	rtd_wcd = snd_soc_get_pcm_runtime(card, &card->dai_link[0]);
 	if (!rtd_wcd) {
 		dev_dbg(dev,
@@ -2469,6 +2513,7 @@ static void pineapple_ssr_disable(struct device *dev, void *data)
 {
 	struct platform_device *pdev = to_platform_device(dev);
 	struct snd_soc_card *card = platform_get_drvdata(pdev);
+	struct msm_asoc_mach_data *pdata;
 
 	if (!card) {
 		dev_err_ratelimited(dev, "%s: card is NULL\n", __func__);
@@ -2476,7 +2521,12 @@ static void pineapple_ssr_disable(struct device *dev, void *data)
 	}
 
 	dev_dbg(dev, "%s: setting snd_card to OFFLINE\n", __func__);
+	pdata = snd_soc_card_get_drvdata(card);
+	mutex_lock(&pdata->status_lock);
+	pdata->online_requested = false;
+	pdata->online = false;
 	snd_card_notify_user(SND_CARD_STATUS_OFFLINE);
+	mutex_unlock(&pdata->status_lock);
 
 	if (!strcmp(card->name, "pineapple-stub-snd-card")) {
 		/* TODO */
@@ -2678,6 +2728,13 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 	/* parse upd configuration */
 	msm_parse_upd_configuration(pdev, pdata);
 
+	pdata->card = card;
+	mutex_init(&pdata->status_lock);
+	ret = devm_work_autocancel(&pdev->dev, &pdata->online_work,
+				   pineapple_card_online_work);
+	if (ret)
+		goto err;
+
 	ret = devm_snd_soc_register_card(&pdev->dev, card);
 	if (ret == -EPROBE_DEFER) {
 		if (codec_reg_done)
@@ -2688,7 +2745,7 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 			__func__, ret);
 		goto err;
 	}
-	dev_info(&pdev->dev, "%s: Sound card %s registered\n",
+	dev_info(&pdev->dev, "%s: Sound card %s registration requested\n",
 		 __func__, card->name);
 
 	if (wcd_mbhc_cfg.enable_usbc_analog ||
@@ -2742,16 +2799,11 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 	pdata->lpass_audio_hw_vote = lpass_audio_hw_vote;
 	pdata->core_audio_vote_count = 0;
 
+	pineapple_card_request_online(pdata);
 	ret = msm_audio_ssr_register(&pdev->dev);
 	if (ret)
 		pr_err("%s: Registration with SND event FWK failed ret = %d\n",
 			__func__, ret);
-
-	is_initial_boot = true;
-
-	/* change card status to ONLINE */
-	dev_dbg(&pdev->dev, "%s: setting snd_card to ONLINE\n", __func__);
-	snd_card_set_card_status(SND_CARD_STATUS_ONLINE);
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_MM_FEEDBACK)
 	pr_info("%s: event_id=%u, version:%s\n", __func__, \
@@ -2760,7 +2812,6 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 
 	return 0;
 err:
-	devm_kfree(&pdev->dev, pdata);
 	return ret;
 }
 
@@ -2776,10 +2827,10 @@ static void msm_asoc_machine_remove(struct platform_device *pdev)
 	if (pdata)
 		common_pdata = pdata->common_pdata;
 
-	msm_common_snd_deinit(common_pdata);
 	snd_event_master_deregister(&pdev->dev);
-	snd_soc_unregister_card(card);
-
+	if (pdata)
+		disable_work_sync(&pdata->online_work);
+	msm_common_snd_deinit(common_pdata);
 }
 
 static struct platform_driver pineapple_asoc_machine_driver = {

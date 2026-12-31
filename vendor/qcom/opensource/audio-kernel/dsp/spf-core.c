@@ -35,6 +35,8 @@
 #define GPR_SVC_ADSP_CORE 0x3
 #define ADD_CHILD_DEVICES_APM_TIMEOUT_MS 300000
 #define ADD_CHILD_DEVICES_RETRY_MS 250
+#define APM_INITIAL_RETRY_MS 10
+#define APM_INITIAL_RETRIES 8
 
 struct spf_core {
 	struct gpr_device *adev;
@@ -52,6 +54,7 @@ struct spf_core_private {
 	struct delayed_work add_chld_dev_work;
 	unsigned long add_chld_dev_deadline;
 	int last_q6_state;
+	unsigned int initial_retries;
 };
 
 static struct spf_core_private *spf_core_priv;
@@ -103,7 +106,8 @@ static int spf_core_callback(struct gpr_device *adev, void *data)
 				GPR_PKT_GET_PAYLOAD(
 					struct apm_cmd_rsp_get_spf_status_t,
 					data);
-		dev_info_ratelimited(&adev->dev, "%s: sucess response received", __func__);
+		dev_info_ratelimited(&adev->dev, "APM state response status=%u\n",
+				     spf_status_rsp->status);
 		core->status = spf_status_rsp->status;
 		core->resp_received = true;
 		break;
@@ -135,7 +139,8 @@ static bool __spf_core_is_apm_ready(struct spf_core *core)
 	pkt.hdr.src_domain_id = GPR_IDS_DOMAIN_ID_APPS_V;
 	pkt.hdr.opcode = APM_CMD_GET_SPF_STATE;
 
-	dev_dbg(spf_core_priv->dev, "%s: querying APM state\n", __func__);
+	core->resp_received = false;
+	core->status = 0;
 
 	rc = gpr_send_pkt(adev, &pkt);
 	if (rc < 0) {
@@ -146,12 +151,13 @@ static bool __spf_core_is_apm_ready(struct spf_core *core)
 		goto done;
 	}
 
+	dev_info_ratelimited(&adev->dev, "APM state query sent bytes=%d\n", rc);
 	rc = wait_event_timeout(core->wait, (core->resp_received),
 				msecs_to_jiffies(Q6_READY_TIMEOUT_MS));
 	dev_dbg(spf_core_priv->dev, "%s: wait event unblocked \n", __func__);
 
 	if (rc > 0 && core->resp_received) {
-		ret = core->status;
+		ret = core->status == 1;
 	} else {
 		dev_err_ratelimited(spf_core_priv->dev, "%s: command timedout, ret\n",
 			__func__);
@@ -309,6 +315,7 @@ static int spf_core_probe(struct gpr_device *adev)
 		spf_core_priv->add_chld_dev_deadline = jiffies +
 			msecs_to_jiffies(ADD_CHILD_DEVICES_APM_TIMEOUT_MS);
 		spf_core_priv->last_q6_state = -1;
+		spf_core_priv->initial_retries = APM_INITIAL_RETRIES;
 		schedule_delayed_work(&spf_core_priv->add_chld_dev_work, 0);
 	}
 	mutex_unlock(&spf_core_priv->lock);
@@ -351,9 +358,11 @@ static void spf_core_add_child_devices(struct work_struct *work)
 {
 	struct spf_core_private *priv = container_of(to_delayed_work(work),
 			struct spf_core_private, add_chld_dev_work);
-	int q6_state = gpr_get_q6_state();
+	unsigned long delay = 0;
+	int q6_state;
 	int ret;
 
+	q6_state = gpr_wait_for_q6_ready(msecs_to_jiffies(ADD_CHILD_DEVICES_RETRY_MS));
 	if (priv->last_q6_state != q6_state) {
 		dev_info(priv->dev, "audio children waiting: q6_state=%d\n",
 			 q6_state);
@@ -367,8 +376,15 @@ static void spf_core_add_child_devices(struct work_struct *work)
 				q6_state);
 			return;
 		}
-		schedule_delayed_work(&priv->add_chld_dev_work,
-				msecs_to_jiffies(ADD_CHILD_DEVICES_RETRY_MS));
+		if (q6_state == GPR_SUBSYS_LOADED) {
+			if (priv->initial_retries) {
+				priv->initial_retries--;
+				delay = msecs_to_jiffies(APM_INITIAL_RETRY_MS);
+			} else {
+				delay = msecs_to_jiffies(ADD_CHILD_DEVICES_RETRY_MS);
+			}
+		}
+		schedule_delayed_work(&priv->add_chld_dev_work, delay);
 		return;
 	}
 
@@ -377,10 +393,10 @@ static void spf_core_add_child_devices(struct work_struct *work)
 	if (ret)
 		dev_err(priv->dev, "%s: failed to add child nodes, ret=%d\n",
 			__func__, ret);
-	else
+	else {
 		dev_info(priv->dev, "audio children populated\n");
-
-	priv->is_initial_boot = false;
+		priv->is_initial_boot = false;
+	}
 
 }
 

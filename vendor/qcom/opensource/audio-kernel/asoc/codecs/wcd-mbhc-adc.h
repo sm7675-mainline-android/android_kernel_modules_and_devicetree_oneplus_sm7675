@@ -16,7 +16,7 @@ enum wcd_mbhc_adc_mux_ctl {
 	MUX_CTL_NONE,
 };
 
-#if IS_ENABLED(CONFIG_SND_SOC_WCD_MBHC_ADC)
+#if defined(CONFIG_SND_SOC_WCD_MBHC_ADC) || IS_ENABLED(CONFIG_SND_SOC_WCD_MBHC_ADC)
 void wcd_mbhc_adc_init(struct wcd_mbhc *mbhc);
 #else
 static inline void wcd_mbhc_adc_init(struct wcd_mbhc *mbhc)

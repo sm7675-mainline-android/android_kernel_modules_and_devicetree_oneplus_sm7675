@@ -201,6 +201,11 @@ static void adsp_load_fw(struct work_struct *adsp_ldr_work)
 	}
 
 	rproc = priv->pil_h;
+	if (READ_ONCE(rproc->state) == RPROC_CRASHED) {
+		dev_info(&pdev->dev,
+			 "ADSP remoteproc recovery in progress; skip loader restart\n");
+		goto out;
+	}
 	if (!strcmp(rproc->name, "modem")) {
 		if (adsp_state == SPF_SUBSYS_DOWN) {
 			stage = "modem-boot";
@@ -225,7 +230,11 @@ load_adsp:
 			 priv->adsp_fw_name ?: "default",
 			 priv->adsp_dtb_name ?: "default",
 			 READ_ONCE(((struct rproc *)priv->pil_h)->state));
-		adsp_state = spf_core_is_apm_ready(ADSP_LOADER_APM_TIMEOUT_MS);
+		if (gpr_get_q6_state() != GPR_SUBSYS_LOADED &&
+		    READ_ONCE(((struct rproc *)priv->pil_h)->state) != RPROC_RUNNING)
+			adsp_state = SPF_SUBSYS_DOWN;
+		else
+			adsp_state = spf_core_is_apm_ready(ADSP_LOADER_APM_TIMEOUT_MS);
 		if (adsp_state == SPF_SUBSYS_DOWN) {
 			if (!priv->adsp_fw_name) {
 				dev_info(&pdev->dev, "%s: Load default ADSP\n",
@@ -265,6 +274,9 @@ load_adsp:
 			 adsp_state, READ_ONCE(((struct rproc *)priv->pil_h)->state));
 		return;
 	}
+
+out:
+	return;
 
 fail:
 	dev_err(&pdev->dev, "%s: Q6 image loading failed stage=%s rc=%d\n",

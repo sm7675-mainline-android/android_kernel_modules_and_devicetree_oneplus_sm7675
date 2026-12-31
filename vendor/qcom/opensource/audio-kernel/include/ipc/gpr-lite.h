@@ -285,4 +285,5 @@ int gpr_send_pkt(struct gpr_device *adev, struct gpr_pkt *pkt);
 
 enum gpr_subsys_state gpr_get_modem_state(void);
 enum gpr_subsys_state gpr_get_q6_state(void);
+enum gpr_subsys_state gpr_wait_for_q6_ready(unsigned long timeout);
 #endif /* __QCOM_GPR_H_ */
