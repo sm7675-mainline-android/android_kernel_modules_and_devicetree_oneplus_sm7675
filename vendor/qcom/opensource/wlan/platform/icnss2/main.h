@@ -22,6 +22,7 @@ struct qmp;
 #include "cnss_prealloc.h"
 #include "cnss_common.h"
 #include <linux/mailbox_client.h>
+#include <linux/mutex.h>
 #include <linux/timer.h>
 
 #define THERMAL_NAME_LENGTH 20
@@ -405,6 +406,7 @@ struct icnss_priv {
 	dma_addr_t smmu_iova_ipa_start;
 	dma_addr_t smmu_iova_ipa_current;
 	size_t smmu_iova_ipa_len;
+	struct mutex smmu_iova_lock;
 	struct qmi_handle qmi;
 	struct qmi_handle qmi_dms;
 	struct qmi_handle ims_qmi;

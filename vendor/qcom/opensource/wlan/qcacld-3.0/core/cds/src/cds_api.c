@@ -2922,6 +2922,11 @@ cds_dp_get_vdev_stats(uint8_t vdev_id, struct cds_vdev_dp_stats *stats)
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0))
 QDF_STATUS cds_smmu_mem_map_setup(qdf_device_t osdev, bool ipa_present)
 {
+#if !IS_ENABLED(CONFIG_ARM_SMMU)
+	osdev->domain = NULL;
+	osdev->smmu_s1_enabled = false;
+	return QDF_STATUS_SUCCESS;
+#else
 	struct iommu_domain *domain;
 	bool ipa_smmu_enabled;
 	bool wlan_smmu_enabled;
@@ -2965,6 +2970,7 @@ exit_with_success:
 	cds_info("SMMU S1 %s", osdev->smmu_s1_enabled ? "enabled" : "disabled");
 
 	return QDF_STATUS_SUCCESS;
+#endif
 }
 
 #else

@@ -22,6 +22,7 @@
 #include "pci.h"
 #include "pci_platform.h"
 #include "reg.h"
+#include <linux/mhi_cnss2_compat.h>
 
 #define PCI_LINK_UP			1
 #define PCI_LINK_DOWN			0
@@ -121,7 +122,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 1,
@@ -135,7 +135,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 4,
@@ -149,7 +148,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 5,
@@ -163,7 +161,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 20,
@@ -177,7 +174,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 21,
@@ -191,7 +187,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = true,
 	},
 /* All MHI satellite config to be at the end of data struct */
 #if IS_ENABLED(CONFIG_MHI_SATELLITE)
@@ -207,7 +202,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 51,
@@ -221,7 +215,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 70,
@@ -235,7 +228,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 71,
@@ -249,7 +241,6 @@ static const struct mhi_channel_config cnss_mhi_channels[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 #endif
 };
@@ -267,7 +258,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 1,
@@ -281,7 +271,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 20,
@@ -295,7 +284,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 21,
@@ -309,7 +297,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = true,
 	},
 /* All MHI satellite config to be at the end of data struct */
 #if IS_ENABLED(CONFIG_MHI_SATELLITE)
@@ -325,7 +312,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 51,
@@ -339,7 +325,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 70,
@@ -353,7 +338,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 71,
@@ -367,7 +351,6 @@ static const struct mhi_channel_config cnss_mhi_channels_no_diag[] = {
 		.lpm_notify = false,
 		.offload_channel = true,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 #endif
 };
@@ -385,7 +368,6 @@ static const struct mhi_channel_config cnss_mhi_channels_genoa[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 1,
@@ -399,7 +381,6 @@ static const struct mhi_channel_config cnss_mhi_channels_genoa[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 4,
@@ -413,7 +394,6 @@ static const struct mhi_channel_config cnss_mhi_channels_genoa[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 5,
@@ -427,7 +407,6 @@ static const struct mhi_channel_config cnss_mhi_channels_genoa[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 16,
@@ -441,7 +420,6 @@ static const struct mhi_channel_config cnss_mhi_channels_genoa[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = false,
 	},
 	{
 		.num = 17,
@@ -455,7 +433,6 @@ static const struct mhi_channel_config cnss_mhi_channels_genoa[] = {
 		.lpm_notify = false,
 		.offload_channel = false,
 		.doorbell_mode_switch = false,
-		.auto_queue = true,
 	},
 };
 
@@ -485,7 +462,8 @@ static const struct mhi_event_config cnss_mhi_events[] = {
 		.client_managed = false,
 		.offload_channel = false,
 	},
-#if IS_ENABLED(CONFIG_MHI_BUS_MISC)
+#if IS_ENABLED(CONFIG_MHI_BUS_MISC) && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(7, 0, 0)
 	{
 		.num_elements = 32,
 		.irq_moderation_ms = 0,
@@ -5398,19 +5376,25 @@ int cnss_smmu_map(struct device *dev,
 		return -EINVAL;
 	}
 
+	mutex_lock(&pci_priv->smmu_iova_lock);
+
 	plat_priv = pci_priv->plat_priv;
 
 	len = roundup(size + paddr - rounddown(paddr, PAGE_SIZE), PAGE_SIZE);
 	iova = roundup(pci_priv->smmu_iova_ipa_current, PAGE_SIZE);
 
 	if (pci_priv->iommu_geometry &&
-	    iova >= pci_priv->smmu_iova_ipa_start +
-		    pci_priv->smmu_iova_ipa_len) {
+	    (iova < pci_priv->smmu_iova_ipa_start ||
+	     iova > pci_priv->smmu_iova_ipa_start +
+		     pci_priv->smmu_iova_ipa_len ||
+	     len > pci_priv->smmu_iova_ipa_start +
+		     pci_priv->smmu_iova_ipa_len - iova)) {
 		cnss_pr_err("No IOVA space to map, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
 			    iova,
 			    &pci_priv->smmu_iova_ipa_start,
 			    pci_priv->smmu_iova_ipa_len);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out_unlock;
 	}
 
 	if (!test_bit(DISABLE_IO_COHERENCY,
@@ -5438,14 +5422,18 @@ int cnss_smmu_map(struct device *dev,
 			     rounddown(paddr, PAGE_SIZE), len, flag);
 	if (ret) {
 		cnss_pr_err("PA to IOVA mapping failed, ret %d\n", ret);
-		return ret;
+		goto out_unlock;
 	}
 
 	pci_priv->smmu_iova_ipa_current = iova + len;
 	*iova_addr = (uint32_t)(iova + paddr - rounddown(paddr, PAGE_SIZE));
 	cnss_pr_dbg("IOMMU map: iova_addr %lx\n", *iova_addr);
 
-	return 0;
+	ret = 0;
+
+out_unlock:
+	mutex_unlock(&pci_priv->smmu_iova_lock);
+	return ret;
 }
 EXPORT_SYMBOL(cnss_smmu_map);
 
@@ -5455,20 +5443,27 @@ int cnss_smmu_unmap(struct device *dev, uint32_t iova_addr, size_t size)
 	unsigned long iova;
 	size_t unmapped;
 	size_t len;
+	int ret = 0;
 
 	if (!pci_priv)
 		return -ENODEV;
 
+	mutex_lock(&pci_priv->smmu_iova_lock);
+
 	iova = rounddown(iova_addr, PAGE_SIZE);
 	len = roundup(size + iova_addr - iova, PAGE_SIZE);
 
-	if (iova >= pci_priv->smmu_iova_ipa_start +
-		    pci_priv->smmu_iova_ipa_len) {
+	if (iova < pci_priv->smmu_iova_ipa_start ||
+	    iova > pci_priv->smmu_iova_ipa_start +
+		    pci_priv->smmu_iova_ipa_len ||
+	    len > pci_priv->smmu_iova_ipa_start +
+		    pci_priv->smmu_iova_ipa_len - iova) {
 		cnss_pr_err("Out of IOVA space to unmap, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
 			    iova,
 			    &pci_priv->smmu_iova_ipa_start,
 			    pci_priv->smmu_iova_ipa_len);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out_unlock;
 	}
 
 	cnss_pr_dbg("IOMMU unmap: iova %lx, len %zu\n", iova, len);
@@ -5477,11 +5472,18 @@ int cnss_smmu_unmap(struct device *dev, uint32_t iova_addr, size_t size)
 	if (unmapped != len) {
 		cnss_pr_err("IOMMU unmap failed, unmapped = %zu, requested = %zu\n",
 			    unmapped, len);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 
-	pci_priv->smmu_iova_ipa_current = iova;
-	return 0;
+	if (iova + len == pci_priv->smmu_iova_ipa_current)
+		pci_priv->smmu_iova_ipa_current = iova;
+
+	ret = 0;
+
+out_unlock:
+	mutex_unlock(&pci_priv->smmu_iova_lock);
+	return ret;
 }
 EXPORT_SYMBOL(cnss_smmu_unmap);
 
@@ -6972,9 +6974,21 @@ static void cnss_mhi_write_reg(struct mhi_controller *mhi_ctrl,
  *
  * Return: 0 for success, error code on failure
  */
-static inline int __cnss_get_mhi_soc_info(struct mhi_controller *mhi_ctrl)
+static inline int __cnss_get_mhi_soc_info(
+		struct mhi_controller *mhi_ctrl,
+		struct cnss_device_version *device_version)
 {
-	return mhi_get_soc_info(mhi_ctrl);
+	int ret = mhi_get_soc_info(mhi_ctrl);
+
+	if (ret)
+		return ret;
+
+	device_version->family_number = mhi_ctrl->family_number;
+	device_version->device_number = mhi_ctrl->device_number;
+	device_version->major_version = mhi_ctrl->major_version;
+	device_version->minor_version = mhi_ctrl->minor_version;
+
+	return 0;
 }
 #else
 #define SOC_HW_VERSION_OFFS (0x224)
@@ -6987,7 +7001,9 @@ static inline int __cnss_get_mhi_soc_info(struct mhi_controller *mhi_ctrl)
 #define SOC_HW_VERSION_MINOR_VER_BMSK (0x000000FF)
 #define SOC_HW_VERSION_MINOR_VER_SHFT (0)
 
-static int __cnss_get_mhi_soc_info(struct mhi_controller *mhi_ctrl)
+static int __cnss_get_mhi_soc_info(
+		struct mhi_controller *mhi_ctrl,
+		struct cnss_device_version *device_version)
 {
 	u32 soc_info;
 	int ret;
@@ -6998,13 +7014,17 @@ static int __cnss_get_mhi_soc_info(struct mhi_controller *mhi_ctrl)
 	if (ret)
 		return ret;
 
-	mhi_ctrl->family_number = (soc_info & SOC_HW_VERSION_FAM_NUM_BMSK) >>
+	device_version->family_number =
+		(soc_info & SOC_HW_VERSION_FAM_NUM_BMSK) >>
 		SOC_HW_VERSION_FAM_NUM_SHFT;
-	mhi_ctrl->device_number = (soc_info & SOC_HW_VERSION_DEV_NUM_BMSK) >>
+	device_version->device_number =
+		(soc_info & SOC_HW_VERSION_DEV_NUM_BMSK) >>
 		SOC_HW_VERSION_DEV_NUM_SHFT;
-	mhi_ctrl->major_version = (soc_info & SOC_HW_VERSION_MAJOR_VER_BMSK) >>
+	device_version->major_version =
+		(soc_info & SOC_HW_VERSION_MAJOR_VER_BMSK) >>
 		SOC_HW_VERSION_MAJOR_VER_SHFT;
-	mhi_ctrl->minor_version = (soc_info & SOC_HW_VERSION_MINOR_VER_BMSK) >>
+	device_version->minor_version =
+		(soc_info & SOC_HW_VERSION_MINOR_VER_BMSK) >>
 		SOC_HW_VERSION_MINOR_VER_SHFT;
 	return 0;
 }
@@ -7015,16 +7035,11 @@ static int cnss_get_mhi_soc_info(struct cnss_plat_data *plat_priv,
 {
 	int ret = 0;
 
-	ret = __cnss_get_mhi_soc_info(mhi_ctrl);
+	ret = __cnss_get_mhi_soc_info(mhi_ctrl, &plat_priv->device_version);
 	if (ret) {
 		cnss_pr_err("failed to get mhi soc info, ret %d\n", ret);
 		goto exit;
 	}
-
-	plat_priv->device_version.family_number = mhi_ctrl->family_number;
-	plat_priv->device_version.device_number = mhi_ctrl->device_number;
-	plat_priv->device_version.major_version = mhi_ctrl->major_version;
-	plat_priv->device_version.minor_version = mhi_ctrl->minor_version;
 
 	cnss_pr_dbg("Get device version info, family number: 0x%x, device number: 0x%x, major version: 0x%x, minor version: 0x%x\n",
 		    plat_priv->device_version.family_number,
@@ -7037,21 +7052,6 @@ static int cnss_get_mhi_soc_info(struct cnss_plat_data *plat_priv,
 
 exit:
 	return ret;
-}
-
-static bool cnss_is_tme_supported(struct cnss_pci_data *pci_priv)
-{
-	if (!pci_priv) {
-		cnss_pr_dbg("pci_priv is NULL");
-		return false;
-	}
-
-	switch (pci_priv->device_id) {
-	case PEACH_DEVICE_ID:
-		return true;
-	default:
-		return false;
-	}
 }
 
 static int cnss_pci_register_mhi(struct cnss_pci_data *pci_priv)
@@ -7146,8 +7146,6 @@ static int cnss_pci_register_mhi(struct cnss_pci_data *pci_priv)
 	if (plat_priv->device_id >= PEACH_DEVICE_ID) {
 		cnss_mhi_config = &cnss_mhi_config_no_diag;
 	}
-
-	mhi_ctrl->tme_supported_image = cnss_is_tme_supported(pci_priv);
 
 	ret = mhi_register_controller(mhi_ctrl, cnss_mhi_config);
 	if (ret) {
@@ -7597,6 +7595,7 @@ static int cnss_pci_probe(struct pci_dev *pci_dev,
 	plat_priv->device_id = pci_dev->device;
 	plat_priv->bus_priv = pci_priv;
 	mutex_init(&pci_priv->bus_lock);
+	mutex_init(&pci_priv->smmu_iova_lock);
 	if (plat_priv->use_pm_domain)
 		dev->pm_domain = &cnss_pm_domain;
 

@@ -8534,7 +8534,7 @@ static int ipa3_pil_load_ipa_fws(const char *sub_sys)
 #if IS_ENABLED(CONFIG_DEEPSLEEP) || IS_ENABLED(CONFIG_HIBERNATION)
 static int ipa3_pil_unload_ipa_fws(void)
 {
-#if !IS_ENABLED(CONFIG_QCOM_MDT_LOADER)
+#if !IS_ENABLED(CONFIG_QCOM_MDT_LOADER) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
 	IPADBG("PIL FW unloading process initiated sub_sys\n");
 
 	if (ipa3_ctx->subsystem_get_retval)

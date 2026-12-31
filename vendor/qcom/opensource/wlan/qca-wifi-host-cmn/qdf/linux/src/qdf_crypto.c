@@ -26,6 +26,7 @@
 /* Include Files */
 #include "qdf_crypto.h"
 #include <linux/export.h>
+#include <linux/version.h>
 #include <crypto/hash.h>
 #include <crypto/aes.h>
 #include <crypto/skcipher.h>
@@ -35,6 +36,14 @@
 
 /* Function Definitions and Documentation */
 #define MAX_HMAC_ELEMENT_CNT 10
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+typedef struct aes_key qdf_aes_ctx;
+#define qdf_aes_expandkey aes_preparekey
+#else
+typedef struct crypto_aes_ctx qdf_aes_ctx;
+#define qdf_aes_expandkey aes_expandkey
+#endif
 
 /*
  * xor: API to calculate xor
@@ -175,7 +184,7 @@ static inline void leftshift_onebit(const uint8_t *input, uint8_t *output)
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
 static void
-generate_subkey(struct crypto_aes_ctx *aes_ctx, uint8_t *k1, uint8_t *k2)
+generate_subkey(qdf_aes_ctx *aes_ctx, uint8_t *k1, uint8_t *k2)
 {
 	uint8_t l[AES_BLOCK_SIZE] = {
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -263,13 +272,13 @@ int qdf_crypto_aes_128_cmac(const uint8_t *key, const uint8_t *data,
 	uint8_t k1[AES_KEYSIZE_128], k2[AES_KEYSIZE_128];
 	int cmp_blk;
 	int i, num_block = (len + 15) / AES_BLOCK_SIZE;
-	struct crypto_aes_ctx aes_ctx;
+	qdf_aes_ctx aes_ctx;
 	int ret;
 
 	/*
 	 * Calculate MIC and then copy
 	 */
-	ret = aes_expandkey(&aes_ctx, key, AES_KEYSIZE_128);
+	ret = qdf_aes_expandkey(&aes_ctx, key, AES_KEYSIZE_128);
 	if (ret) {
 		qdf_err("aes_expandkey failed (%d)", ret);
 		return ret;

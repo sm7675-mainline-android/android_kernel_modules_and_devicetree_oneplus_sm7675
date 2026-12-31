@@ -20,6 +20,7 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
 #include <linux/sched_clock.h>
+#include <linux/mutex.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
 #include <linux/sched/clock.h>
@@ -162,6 +163,7 @@ struct cnss_pci_data {
 	dma_addr_t smmu_iova_ipa_start;
 	dma_addr_t smmu_iova_ipa_current;
 	size_t smmu_iova_ipa_len;
+	struct mutex smmu_iova_lock;
 	void __iomem *bar;
 	struct cnss_msi_config *msi_config;
 	u32 msi_ep_base_data;

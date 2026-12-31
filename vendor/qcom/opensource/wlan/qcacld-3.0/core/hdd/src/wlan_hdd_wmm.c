@@ -2030,7 +2030,7 @@ void hdd_wmm_get_user_priority_from_ip_tos(struct hdd_adapter *adapter,
 	}
 	*user_pri = adapter->dscp_to_up_map[dscp];
 
-#ifdef CONFIG_ANDROID_KABI_RESERVE
+#if defined(CONFIG_ANDROID_KABI_RESERVE) && !defined(WLAN_NO_SKB_KABI_RESERVED2)
 	if ((skb->android_kabi_reserved2 & TX_STREAM_ACCELERATE_FLAG) == TX_STREAM_ACCELERATE_FLAG) {
 		*user_pri = SME_QOS_WMM_UP_VO;
 	}

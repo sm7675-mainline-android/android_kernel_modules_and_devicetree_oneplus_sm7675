@@ -3084,7 +3084,7 @@ int icnss_thermal_cdev_register(struct device *dev, unsigned long max_state,
 	if (of_find_property(dev_node, "#cooling-cells", NULL)) {
 		icnss_tcdev->tcdev = thermal_of_cooling_device_register(
 						dev_node,
-						cdev_node_name, icnss_tcdev,
+						0, cdev_node_name, icnss_tcdev,
 						&icnss_cooling_ops);
 		if (IS_ERR_OR_NULL(icnss_tcdev->tcdev)) {
 			ret = PTR_ERR(icnss_tcdev->tcdev);
@@ -3870,16 +3870,21 @@ int icnss_smmu_map(struct device *dev,
 		return -EINVAL;
 	}
 
+	mutex_lock(&priv->smmu_iova_lock);
+
 	len = roundup(size + paddr - rounddown(paddr, PAGE_SIZE), PAGE_SIZE);
 	iova = roundup(priv->smmu_iova_ipa_current, PAGE_SIZE);
 
 	if (of_get_property(dev->of_node, "qcom,iommu-geometry", &prop_len) &&
-	    iova >= priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len) {
+	    (iova < priv->smmu_iova_ipa_start ||
+	     iova > priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len ||
+	     len > priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len - iova)) {
 		icnss_pr_err("No IOVA space to map, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
 			     iova,
 			     &priv->smmu_iova_ipa_start,
 			     priv->smmu_iova_ipa_len);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out_unlock;
 	}
 
 	dma_coherent = of_property_read_bool(dev->of_node, "dma-coherent");
@@ -3895,14 +3900,18 @@ int icnss_smmu_map(struct device *dev,
 			flag);
 	if (ret) {
 		icnss_pr_err("PA to IOVA mapping failed, ret %d\n", ret);
-		return ret;
+		goto out_unlock;
 	}
 
 	priv->smmu_iova_ipa_current = iova + len;
 	*iova_addr = (uint32_t)(iova + paddr - rounddown(paddr, PAGE_SIZE));
 
 	icnss_pr_dbg("IOVA addr mapped to physical addr %lx\n", *iova_addr);
-	return 0;
+	ret = 0;
+
+out_unlock:
+	mutex_unlock(&priv->smmu_iova_lock);
+	return ret;
 }
 EXPORT_SYMBOL(icnss_smmu_map);
 
@@ -3912,6 +3921,7 @@ int icnss_smmu_unmap(struct device *dev,
 	struct icnss_priv *priv = dev_get_drvdata(dev);
 	unsigned long iova;
 	size_t len, unmapped_len;
+	int ret = 0;
 
 	if (!priv) {
 		icnss_pr_err("Invalid drvdata: dev %pK, data %pK\n",
@@ -3925,16 +3935,21 @@ int icnss_smmu_unmap(struct device *dev,
 		return -EINVAL;
 	}
 
+	mutex_lock(&priv->smmu_iova_lock);
+
 	len = roundup(size + iova_addr - rounddown(iova_addr, PAGE_SIZE),
 		      PAGE_SIZE);
 	iova = rounddown(iova_addr, PAGE_SIZE);
 
-	if (iova >= priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len) {
+	if (iova < priv->smmu_iova_ipa_start ||
+	    iova > priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len ||
+	    len > priv->smmu_iova_ipa_start + priv->smmu_iova_ipa_len - iova) {
 		icnss_pr_err("Out of IOVA space during unmap, iova %lx, smmu_iova_ipa_start %pad, smmu_iova_ipa_len %zu\n",
 			     iova,
 			     &priv->smmu_iova_ipa_start,
 			     priv->smmu_iova_ipa_len);
-		return -ENOMEM;
+		ret = -ENOMEM;
+		goto out_unlock;
 	}
 
 	icnss_pr_dbg("IOMMU Unmap: iova %lx, len %zu\n",
@@ -3942,12 +3957,21 @@ int icnss_smmu_unmap(struct device *dev,
 
 	unmapped_len = iommu_unmap(priv->iommu_domain, iova, len);
 	if (unmapped_len != len) {
-		icnss_pr_err("Failed to unmap, %zu\n", unmapped_len);
-		return -EINVAL;
+		icnss_pr_err("Failed to unmap iova %lx len %zu, unmapped %zu current %pad\n",
+			     iova, len, unmapped_len,
+			     &priv->smmu_iova_ipa_current);
+		ret = -EINVAL;
+		goto out_unlock;
 	}
 
-	priv->smmu_iova_ipa_current = iova;
-	return 0;
+	if (iova + len == priv->smmu_iova_ipa_current)
+		priv->smmu_iova_ipa_current = iova;
+
+	ret = 0;
+
+out_unlock:
+	mutex_unlock(&priv->smmu_iova_lock);
+	return ret;
 }
 EXPORT_SYMBOL(icnss_smmu_unmap);
 
@@ -5012,6 +5036,7 @@ static int icnss_probe(struct platform_device *pdev)
 	spin_lock_init(&priv->soc_wake_msg_lock);
 	mutex_init(&priv->dev_lock);
 	mutex_init(&priv->tcdev_lock);
+	mutex_init(&priv->smmu_iova_lock);
 
 	priv->event_wq = alloc_workqueue("icnss_driver_event", WQ_UNBOUND, 1);
 	if (!priv->event_wq) {
