@@ -2804,6 +2804,11 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
 		pr_err("arguments size for invoke req is invalid\n");
 		return -EINVAL;
 	}
+	if (req.op == 8)
+		pr_info_ratelimited("invoke trace: comm=%s pid=%d ctx=%u tzhandle=%#x op=%u counts=%#x argsize=%u args=%#lx\n",
+			current->comm, task_pid_nr(current), context_type,
+			tzobj->tzhandle, req.op, req.counts, req.argsize,
+			(unsigned long)req.args);
 
 	if (context_type == SMCINVOKE_OBJ_TYPE_TZ_OBJ &&
 			tzobj->tzhandle == SMCINVOKE_TZ_ROOT_OBJ &&
@@ -2876,6 +2881,11 @@ static long process_invoke_req(struct file *filp, unsigned int cmd,
 			out_msg, out_shm.paddr, outmsg_size,
 			&req, args_buf, &tz_acked, context_type,
 			&in_shm, &out_shm, true);
+	if (req.op == 8 || ret)
+		pr_info_ratelimited("invoke trace: comm=%s pid=%d op=%u ret=%d tz_result=%d acked=%d in=%zu/%pa out=%zu/%pa\n",
+			current->comm, task_pid_nr(current), req.op, ret,
+			req.result, tz_acked, inmsg_size, &in_shm.paddr,
+			outmsg_size, &out_shm.paddr);
 
 	/*
 	 * If scm_call is success, TZ owns responsibility to release

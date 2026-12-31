@@ -6,6 +6,7 @@
 #include <linux/slab.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
 #include <linux/clk.h>
+#include <soc/qcom/crm.h>
 #include <linux/clk/qcom.h>
 
 #include "mmrm_debug.h"

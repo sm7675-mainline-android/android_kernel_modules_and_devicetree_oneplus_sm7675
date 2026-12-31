@@ -64,7 +64,7 @@ const char *synx_fence_driver_name(struct dma_fence *fence)
 void synx_fence_release(struct dma_fence *fence)
 {
 	/* release the memory allocated during create */
-	kfree(fence->lock);
+	kfree(dma_fence_spinlock(fence));
 	kfree(fence);
 	dprintk(SYNX_MEM, "released backing fence %pK\n", fence);
 }
@@ -475,11 +475,11 @@ int synx_native_signal_fence(struct synx_coredata *synx_obj,
 	/* releasing reference held by signal cb */
 	synx_util_put_object(synx_obj);
 
-	spin_lock_irqsave(synx_obj->fence->lock, flags);
+	spin_lock_irqsave(dma_fence_spinlock(synx_obj->fence), flags);
 	/* check the status again acquiring lock to avoid errors */
 	if (synx_util_get_object_status_locked(synx_obj) !=
 		SYNX_STATE_ACTIVE) {
-		spin_unlock_irqrestore(synx_obj->fence->lock, flags);
+		spin_unlock_irqrestore(dma_fence_spinlock(synx_obj->fence), flags);
 		return -SYNX_ALREADY;
 	}
 
@@ -492,12 +492,8 @@ int synx_native_signal_fence(struct synx_coredata *synx_obj,
 	if (status != SYNX_STATE_SIGNALED_SUCCESS)
 		dma_fence_set_error(synx_obj->fence, -status);
 
-	rc = dma_fence_signal_locked(synx_obj->fence);
-	if (rc)
-		dprintk(SYNX_ERR,
-			"signaling fence %pK failed=%d\n",
-			synx_obj->fence, rc);
-	spin_unlock_irqrestore(synx_obj->fence->lock, flags);
+	dma_fence_signal_locked(synx_obj->fence);
+	spin_unlock_irqrestore(dma_fence_spinlock(synx_obj->fence), flags);
 
 	return rc;
 }
@@ -521,15 +517,15 @@ int synx_native_signal_merged_fence(struct synx_coredata *synx_obj, u32 status)
 		}
 
 		mutex_lock(&synx_child_obj[i]->obj_lock);
-		spin_lock_irqsave(synx_child_obj[i]->fence->lock, flags);
+		spin_lock_irqsave(dma_fence_spinlock(synx_child_obj[i]->fence), flags);
 		if (synx_util_get_object_status_locked(synx_child_obj[i]) != SYNX_STATE_ACTIVE ||
 			!synx_util_is_global_object(synx_child_obj[i]))
 		{
-			spin_unlock_irqrestore(synx_child_obj[i]->fence->lock, flags);
+			spin_unlock_irqrestore(dma_fence_spinlock(synx_child_obj[i]->fence), flags);
 			mutex_unlock(&synx_child_obj[i]->obj_lock);
 			continue;
 		}
-		spin_unlock_irqrestore(synx_child_obj[i]->fence->lock, flags);
+		spin_unlock_irqrestore(dma_fence_spinlock(synx_child_obj[i]->fence), flags);
 
 		status = synx_global_get_status(synx_child_obj[i]->global_idx);
 		rc = synx_native_signal_fence(synx_child_obj[i], status);
