@@ -17,7 +17,7 @@
 
 #include <linux/sched/cputime.h>
 #include <kernel/sched/sched.h>
-#include <fs/proc/internal.h>
+#include <linux/proc_fs.h>
 #include <linux/signal.h>
 #include <linux/cpufeature.h>
 #include <linux/sched/clock.h>
@@ -662,7 +662,7 @@ out:
 	if (need_lock_rq && need_lock_pi) {
 		task_rq_unlock(rq, t, &flags);
 	} else if (need_lock_rq && !need_lock_pi) {
-		__task_rq_unlock(rq, &flags);
+		__task_rq_unlock(rq, t, &flags);
 	}
 	set_ux_task_dsq_id(t);
 }

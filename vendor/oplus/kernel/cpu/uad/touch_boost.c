@@ -463,7 +463,8 @@ int touch_boost_init(void)
 
 	is_init = 1;
 
-	input_boost_wq = alloc_workqueue("inputboost_wq", WQ_HIGHPRI, 0);
+	input_boost_wq = alloc_workqueue("inputboost_wq",
+					 WQ_HIGHPRI | WQ_UNBOUND, 0);
 	if (!input_boost_wq)
 		return -EFAULT;
 

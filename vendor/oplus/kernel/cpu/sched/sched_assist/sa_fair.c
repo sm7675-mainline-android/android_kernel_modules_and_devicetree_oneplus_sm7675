@@ -756,7 +756,6 @@ int is_audio_scene(void)
 	return save_audio_tgid > 0;
 }
 
-extern void set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, bool first);
 void oplus_replace_next_task_fair(struct rq *rq, struct task_struct **p, struct sched_entity **se, bool *repick, bool simple)
 {
 	struct oplus_rq *orq = get_oplus_rq(rq);
@@ -1282,13 +1281,9 @@ void android_rvh_post_init_entity_util_avg_handler(void *unused, struct sched_en
 #endif
 
 void android_rvh_replace_next_task_fair_handler(void *unused,
-		struct rq *rq, struct task_struct **p, struct task_struct *prev)
+		struct rq *rq, struct task_struct **p, struct sched_entity **se,
+		bool *repick, bool simple, struct task_struct *prev)
 {
-	struct sched_entity *selected_se = NULL;
-	struct sched_entity **se = &selected_se;
-	bool selected = false;
-	bool *repick = &selected;
-	bool simple = false;
 	oplus_replace_next_task_fair(rq, p, se, repick, simple);
 #ifdef CONFIG_LOCKING_PROTECT
 	if (*repick != true)
@@ -1300,21 +1295,6 @@ void android_rvh_replace_next_task_fair_handler(void *unused,
 		oplus_replace_next_task_ddl(rq, p, se, repick, simple);
 #endif
 
-	/*
-	* NOTE:
-	* Because the following code is not merged in kernel-5.15,
-	* set_next_entity() will no longer be called to remove the
-	* task from the red-black tree when pick_next_task_fair(),
-	* so we remove the picked task here.
-	*
-	* https://android-review.googlesource.com/c/kernel/common/+/1667002
-	*/
-	if (simple && true == *repick) {
-		for_each_sched_entity((*se)) {
-			struct cfs_rq *cfs_rq = cfs_rq_of(*se);
-			set_next_entity(cfs_rq, *se, false);
-		}
-	}
 }
 EXPORT_SYMBOL(android_rvh_replace_next_task_fair_handler);
 

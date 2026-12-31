@@ -1862,9 +1862,10 @@ static noinline bool oplus_migrate_running_ux(void *data, struct rq *rq)
 	/*
 	 * Wake up the migration/X to migrate the running task.
 	 */
-	ret = stop_one_cpu_nowait(prev_cpu,
+	stop_one_cpu_nowait(prev_cpu,
 		oplus_active_load_balance_cpu_stop, rq,
 		&rq->active_balance_work);
+	ret = true;
 	if (ret)
 		wake_up_if_idle(prev_cpu);
 
@@ -2010,9 +2011,10 @@ static noinline bool oplus_migrate_runnable_ux(void *data, struct rq *rq)
 	/*
 	 * Wake up the migration/X to migrate the runnable task.
 	 */
-	ret = stop_one_cpu_nowait(this_cpu,
+	stop_one_cpu_nowait(this_cpu,
 		oplus_active_load_balance_cpu_stop, rq,
 		&rq->active_balance_work);
+	ret = true;
 
 	return ret;
 }
@@ -2283,9 +2285,10 @@ static noinline bool oplus_migrate_running_rt(void *data,
 	/*
 	 * Wake up the migration/X to migrate the running task.
 	 */
-	ret = stop_one_cpu_nowait(prev_cpu,
+	stop_one_cpu_nowait(prev_cpu,
 		oplus_active_load_balance_cpu_stop_for_rt, rq,
 		&rq->active_balance_work);
+	ret = true;
 
 #ifdef DEBUG_LB_RT_TICK
 	trace_printk("DEBUG_LB_RT_TICK[%d]: curr=%s$%d, "
@@ -2587,9 +2590,10 @@ static noinline bool oplus_tickpull_running_ux(void *data, struct rq *rq)
 			/*
 			 * Wake up the migration/X to migrate the running task.
 			 */
-			ret = stop_one_cpu_nowait(iter_cpu,
+			stop_one_cpu_nowait(iter_cpu,
 				oplus_active_load_balance_cpu_stop, iter_rq,
 				&iter_rq->active_balance_work);
+			ret = true;
 			if (!ret)
 				continue;
 

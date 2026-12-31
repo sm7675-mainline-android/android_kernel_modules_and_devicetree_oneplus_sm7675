@@ -273,21 +273,25 @@ u64 fbg_ktime_get_ns(void)
 	return ktime_get_ns();
 }
 
-static void fbg_resume(void)
+static void fbg_resume(void *data)
 {
 	fbg_ktime_suspended = false;
 }
 
-static int fbg_suspend(void)
+static int fbg_suspend(void *data)
 {
 	ktime_last = ktime_get();
 	fbg_ktime_suspended = true;
 	return 0;
 }
 
-static struct syscore_ops fbg_syscore_ops = {
+static const struct syscore_ops fbg_syscore_ops = {
 	.resume		= fbg_resume,
 	.suspend	= fbg_suspend
+};
+
+static struct syscore fbg_syscore = {
+	.ops = &fbg_syscore_ops,
 };
 
 /***************************************************
@@ -1851,7 +1855,7 @@ int frame_group_init(void)
 			arch_scale_cpu_capacity(cpumask_first(&cluster->cpus)),
 			num_possible_cpus());
 
-	register_syscore_ops(&fbg_syscore_ops);
+	register_syscore(&fbg_syscore);
 
 out:
 	return ret;

@@ -135,9 +135,7 @@ static int register_scheduler_vendor_hooks(void)
 	REGISTER_TRACE_RVH(android_rvh_dequeue_task, android_rvh_dequeue_task_handler);
 #endif
 	REGISTER_TRACE_RVH(android_rvh_set_cpus_allowed_by_task, android_rvh_set_cpus_allowed_by_task_handler);
-	REGISTER_TRACE_RVH(android_rvh_set_cpus_allowed_comm, android_rvh_set_cpus_allowed_comm_handler);
 #if IS_ENABLED(CONFIG_OPLUS_SCHED_GROUP_OPT)
-	REGISTER_TRACE_VH(android_vh_reweight_entity, android_vh_reweight_entity_handler);
 #endif
 	/* register vender hook in fs/exec.c */
 	REGISTER_TRACE_VH(task_rename, task_rename_handler);
@@ -146,8 +144,6 @@ static int register_scheduler_vendor_hooks(void)
 	/* REGISTER_TRACE_VH(android_vh_cgroup_set_task, android_vh_cgroup_set_task_handler); */
 
 	/* register vendor hook in kernel/signal.c  */
-	REGISTER_TRACE_VH(android_vh_exit_signal, android_vh_exit_signal_handler);
-
 	REGISTER_TRACE_VH(sched_stat_runtime, android_vh_sched_stat_runtime_handler);
 
 	REGISTER_TRACE_VH(android_rvh_wake_up_new_task, android_rvh_wake_up_new_task_handler);
@@ -158,7 +154,6 @@ static int register_scheduler_vendor_hooks(void)
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_BAN_APP_SET_AFFINITY)
 	/* register vendor hook in kernel/core.c */
-	REGISTER_TRACE_VH(android_vh_sched_setaffinity_early, android_vh_sched_setaffinity_early_handler);
 #endif
 
 #if IS_ENABLED(CONFIG_OPLUS_FEATURE_LOADBALANCE)
@@ -166,7 +161,6 @@ static int register_scheduler_vendor_hooks(void)
 #endif
 
 #ifdef CONFIG_OPLUS_FEATURE_TICK_GRAN
-	REGISTER_TRACE_VH(android_vh_account_process_tick_gran, android_vh_account_process_tick_gran_handler);
 	REGISTER_TRACE_VH(sched_switch, sa_sched_switch_handler);
 #endif
 	return 0;
@@ -230,9 +224,11 @@ static int __init oplus_sched_assist_init(void)
 	if (ret != 0)
 		return ret;
 	detect_symbol();
+	#ifdef PROFILE_TASK_EXIT
 	if (_profile_event_register)
 		/* register a notifier to monitor task exit */
 		(*_profile_event_register)(PROFILE_TASK_EXIT, &process_exit_notifier_block);
+	#endif
 
 #ifdef CONFIG_OPLUS_SYSTEM_KERNEL_QCOM
 	enable_sched_assist(OPLUS_UX_HOOK_MASK);
