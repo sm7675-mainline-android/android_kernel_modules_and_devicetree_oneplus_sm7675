@@ -263,9 +263,25 @@ err:
 
 static int oplus_chg_vg_child_init(struct oplus_virtual_gauge_ic *chip)
 {
-	struct device_node *node = oplus_get_node_by_child_gauge(chip->dev->of_node);
+	struct device_node *node;
 	int i;
 	int rc = 0;
+
+	if (chip == NULL || chip->dev == NULL || chip->dev->of_node == NULL) {
+		chg_err("virtual gauge device data is not ready\n");
+		return -ENODEV;
+	}
+
+	if (chip->child_list != NULL) {
+		chg_err("virtual gauge child list is already initialized\n");
+		return -EAGAIN;
+	}
+
+	node = oplus_get_node_by_child_gauge(chip->dev->of_node);
+	if (node == NULL) {
+		chg_err("virtual gauge child node is missing\n");
+		return -ENODEV;
+	}
 
 	rc = of_property_count_elems_of_size(node, "oplus,gauge_ic",
 					     sizeof(u32));
@@ -414,6 +430,12 @@ static int oplus_chg_vg_init(struct oplus_chg_ic_dev *ic_dev)
 		return -ENODEV;
 	}
 	chip = oplus_chg_ic_get_drvdata(ic_dev);
+	if (chip == NULL || chip->dev == NULL) {
+		chg_err("virtual gauge driver data is not ready\n");
+		return -ENODEV;
+	}
+	if (ic_dev->online)
+		return 0;
 
 	rc = oplus_chg_vg_child_init(chip);
 	if (rc < 0) {
@@ -4921,15 +4943,24 @@ static void oplus_gauge_online_work(struct work_struct *work)
 		work, struct oplus_virtual_gauge_ic, gauge_online_work);
 	bool online = true;
 	int i;
+	int rc;
+
+	if (chip == NULL || chip->ic_dev == NULL || chip->child_list == NULL ||
+		chip->child_num <= 0)
+		return;
 
 	for (i = 0; i < chip->child_num; i++) {
-		if (!chip->child_list[i].ic_dev->online) {
+		if (chip->child_list[i].ic_dev == NULL ||
+			!chip->child_list[i].ic_dev->online) {
 			online = false;
 			break;
 		}
 	}
-	if (online)
-		oplus_chg_vg_init(chip->ic_dev);
+	if (online && !chip->ic_dev->online) {
+		rc = oplus_chg_vg_init(chip->ic_dev);
+		if (rc < 0)
+			return;
+	}
 
 	oplus_chg_ic_virq_trigger(chip->ic_dev, OPLUS_IC_VIRQ_ONLINE);
 }
@@ -4941,8 +4972,13 @@ static void oplus_gauge_offline_work(struct work_struct *work)
 	bool offline = false;
 	int i;
 
+	if (chip == NULL || chip->ic_dev == NULL || chip->child_list == NULL ||
+		chip->child_num <= 0)
+		return;
+
 	for (i = 0; i < chip->child_num; i++) {
-		if (!chip->child_list[i].ic_dev->online) {
+		if (chip->child_list[i].ic_dev == NULL ||
+			!chip->child_list[i].ic_dev->online) {
 			offline = true;
 			break;
 		}
@@ -5497,6 +5533,7 @@ static int oplus_virtual_gauge_probe(struct platform_device *pdev)
 		 ic_index);
 	snprintf(ic_cfg.fw_id, OPLUS_CHG_IC_FW_ID_MAX - 1, "0x00");
 	ic_cfg.type = ic_type;
+	ic_cfg.priv_data = chip;
 	ic_cfg.get_func = oplus_chg_vg_get_func;
 	ic_cfg.virq_data = oplus_chg_vg_virq_table;
 	ic_cfg.virq_num = ARRAY_SIZE(oplus_chg_vg_virq_table);

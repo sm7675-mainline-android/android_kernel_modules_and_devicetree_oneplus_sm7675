@@ -3,6 +3,10 @@
 
 #ifdef OPLUS_CHG_KO_BUILD
 
+#define qti_battery_charger_get_prop qti_battery_charger_get_prop_v2
+#define register_hboost_event_notifier register_hboost_event_notifier_v2
+#define unregister_hboost_event_notifier unregister_hboost_event_notifier_v2
+
 #if __and(IS_MODULE(CONFIG_OPLUS_CHG), IS_MODULE(CONFIG_OPLUS_CHG_V2))
 
 #include <linux/kconfig.h>
@@ -22,7 +26,6 @@
 #if defined(CONFIG_OPLUS_SM8350_CHARGER)
 #define oplus_adsp_crash_recover_work oplus_adsp_crash_recover_work_v2
 #endif
-#define qti_battery_charger_get_prop qti_battery_charger_get_prop_v2
 #endif /* USE_ADSP */
 
 #if IS_ENABLED(CONFIG_OPLUS_AUDIO_SWITCH_GLINK)

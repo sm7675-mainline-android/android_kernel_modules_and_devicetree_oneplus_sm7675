@@ -175,6 +175,10 @@ static int oplus_chg_vphy_init(struct oplus_chg_ic_dev *ic_dev)
 	}
 
 	va = oplus_chg_ic_get_drvdata(ic_dev);
+	if (!va || !va->dev) {
+		chg_err("virtual vphy drvdata is not ready\n");
+		return -EAGAIN;
+	}
 	node = va->dev->of_node;
 
 	if (va->use_dpdm_switch_ic) {
@@ -198,8 +202,8 @@ static int oplus_chg_vphy_init(struct oplus_chg_ic_dev *ic_dev)
 		}
 		oplus_chg_ic_set_parent(va->vphy_list[i].ic_dev, ic_dev);
 		rc = oplus_chg_ic_func(va->vphy_list[i].ic_dev, OPLUS_IC_FUNC_INIT);
-		va->vphy_list[i].initialized = true;
 		if (rc >= 0) {
+			va->vphy_list[i].initialized = true;
 			chg_info("vphy(=%s) init success\n",
 				 va->vphy_list[i].ic_dev->name);
 			va->vphy = va->vphy_list[i].ic_dev;
@@ -1242,6 +1246,7 @@ static int oplus_virtual_vphy_probe(struct platform_device *pdev)
 	ic_cfg.virq_data = oplus_vphy_virq_table;
 	ic_cfg.virq_num = ARRAY_SIZE(oplus_vphy_virq_table);
 	ic_cfg.of_node = node;
+	ic_cfg.priv_data = chip;
 	chip->ic_dev =
 		devm_oplus_chg_ic_register(chip->dev, &ic_cfg);
 	if (!chip->ic_dev) {

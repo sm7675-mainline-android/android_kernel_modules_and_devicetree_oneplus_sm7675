@@ -7,6 +7,7 @@
 #define __OPLUS_MMS_H__
 
 #include <linux/spinlock.h>
+#include <linux/refcount.h>
 #include <oplus_chg_ic.h>
 
 #define TOPIC_NAME_MAX		128
@@ -105,6 +106,8 @@ struct mms_subscribe {
 	char name[TOPIC_NAME_MAX];
 	struct oplus_mms *mms;
 	void *priv_data;
+	refcount_t refs;
+	bool linked;
 	struct list_head list;
 	struct list_head callback_list;
 	struct list_head callback_list_sync;

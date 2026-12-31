@@ -210,7 +210,13 @@ struct oplus_chg_ic_err_msg {
 
 static inline void *oplus_chg_ic_get_drvdata(const struct oplus_chg_ic_dev *ic_dev)
 {
-	return dev_get_drvdata(ic_dev->dev);
+	void *drvdata;
+
+	if (!ic_dev || !ic_dev->dev)
+		return NULL;
+
+	drvdata = dev_get_drvdata(ic_dev->dev);
+	return drvdata ? drvdata : ic_dev->priv_data;
 }
 
 static inline void *oplus_chg_ic_get_priv_data(const struct oplus_chg_ic_dev *ic_dev)

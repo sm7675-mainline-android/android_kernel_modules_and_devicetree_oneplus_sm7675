@@ -81,6 +81,29 @@ struct vote_check_func {
 		bool enabled, int val, bool step);
 };
 
+static void votable_remove_proc_entries(struct votable *votable)
+{
+	if (!votable)
+		return;
+
+	if (votable->force_active_ent) {
+		proc_remove(votable->force_active_ent);
+		votable->force_active_ent = NULL;
+	}
+	if (votable->force_val_ent) {
+		proc_remove(votable->force_val_ent);
+		votable->force_val_ent = NULL;
+	}
+	if (votable->status_ent) {
+		proc_remove(votable->status_ent);
+		votable->status_ent = NULL;
+	}
+	if (votable->root) {
+		proc_remove(votable->root);
+		votable->root = NULL;
+	}
+}
+
 static int vote_get_mapped_val(struct votable *votable, int original, int *mapped)
 {
 	struct vote_val_map *tmp;
@@ -1057,6 +1080,9 @@ struct votable *create_votable(const char *name,
 	votable->root = proc_mkdir(name, debug_root);
 	if (!votable->root) {
 		pr_err("Couldn't create debug dir %s\n", name);
+		spin_lock_irqsave(&votable_list_slock, flags);
+		list_del(&votable->list);
+		spin_unlock_irqrestore(&votable_list_slock, flags);
 		kfree(votable->name);
 		kfree(votable);
 		return ERR_PTR(-ENOMEM);
@@ -1067,7 +1093,10 @@ struct votable *create_votable(const char *name,
 				 &votable_status_ops, votable);
 	if (!votable->status_ent) {
 		pr_err("Couldn't create status dbg file for %s\n", name);
-		remove_proc_entry(name, debug_root);
+		votable_remove_proc_entries(votable);
+		spin_lock_irqsave(&votable_list_slock, flags);
+		list_del(&votable->list);
+		spin_unlock_irqrestore(&votable_list_slock, flags);
 		kfree(votable->name);
 		kfree(votable);
 		return ERR_PTR(-EEXIST);
@@ -1078,7 +1107,10 @@ struct votable *create_votable(const char *name,
 				 &votable_force_val_ops, votable);
 	if (!votable->force_val_ent) {
 		pr_err("Couldn't create force_val dbg file for %s\n", name);
-		remove_proc_entry(name, debug_root);
+		votable_remove_proc_entries(votable);
+		spin_lock_irqsave(&votable_list_slock, flags);
+		list_del(&votable->list);
+		spin_unlock_irqrestore(&votable_list_slock, flags);
 		kfree(votable->name);
 		kfree(votable);
 		return ERR_PTR(-EEXIST);
@@ -1089,7 +1121,10 @@ struct votable *create_votable(const char *name,
 				 &votable_force_active_ops, votable);
 	if (!votable->force_active_ent) {
 		pr_err("Couldn't create force_active dbg file for %s\n", name);
-		remove_proc_entry(name, debug_root);
+		votable_remove_proc_entries(votable);
+		spin_lock_irqsave(&votable_list_slock, flags);
+		list_del(&votable->list);
+		spin_unlock_irqrestore(&votable_list_slock, flags);
 		kfree(votable->name);
 		kfree(votable);
 		return ERR_PTR(-EEXIST);
@@ -1174,7 +1209,7 @@ void destroy_votable(struct votable *votable)
 	list_del(&votable->list);
 	spin_unlock_irqrestore(&votable_list_slock, flags);
 
-	remove_proc_entry(votable->name, debug_root);
+	votable_remove_proc_entries(votable);
 
 	for (i = 0; i < votable->num_clients && votable->client_strs[i]; i++)
 		kfree(votable->client_strs[i]);

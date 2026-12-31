@@ -1135,20 +1135,28 @@ int oplus_chg_ic_virq_register(struct oplus_chg_ic_dev *ic_dev,
 		virq = &ic_dev->virq_data[i];
 		if (virq->virq_id != virq_id)
 			continue;
+		mutex_lock(&virq->list_lock);
 		if (atomic_read(&virq->count) >= OPLUS_CHG_IC_VIRQ_CLIENT_MAX) {
 			chg_err("%s: virq[%d]: Exceeded maximum registration limit\n",
 				ic_dev->manu_name, virq_id);
+			mutex_unlock(&virq->list_lock);
 			return -EFAULT;
 		}
-		virq_data = devm_kzalloc(ic_dev->dev,
-			sizeof(struct oplus_chg_ic_virq_data), GFP_KERNEL);
+		list_for_each_entry(virq_data, &virq->list, list) {
+			if (virq_data->virq_data == data &&
+			    virq_data->virq_handler == handler) {
+				mutex_unlock(&virq->list_lock);
+				return 0;
+			}
+		}
+		virq_data = kzalloc(sizeof(struct oplus_chg_ic_virq_data), GFP_KERNEL);
 		if (virq_data == NULL) {
 			chg_err("alloc virq data error\n");
+			mutex_unlock(&virq->list_lock);
 			return -ENOMEM;
 		}
 		virq_data->virq_data = data;
 		virq_data->virq_handler = handler;
-		mutex_lock(&virq->list_lock);
 		list_add_rcu(&virq_data->list, &virq->list);
 		atomic_inc(&virq->count);
 		mutex_unlock(&virq->list_lock);
@@ -1166,6 +1174,7 @@ int oplus_chg_ic_virq_release(struct oplus_chg_ic_dev *ic_dev,
 {
 	struct oplus_chg_ic_virq *virq;
 	struct oplus_chg_ic_virq_data *virq_data;
+	bool found;
 	int i;
 
 	if (ic_dev == NULL)
@@ -1176,16 +1185,25 @@ int oplus_chg_ic_virq_release(struct oplus_chg_ic_dev *ic_dev,
 		if (virq->virq_id != virq_id)
 			continue;
 
+		found = false;
 		mutex_lock(&virq->list_lock);
-		list_for_each_entry_rcu(virq_data, &virq->list, list) {
+		list_for_each_entry(virq_data, &virq->list, list) {
 			if (virq_data->virq_data == data) {
-				atomic_dec(&virq->count);
 				list_del_rcu(&virq_data->list);
-				synchronize_rcu();
-				devm_kfree(ic_dev->dev, virq_data);
+				if (atomic_read(&virq->count) > 0)
+					atomic_dec(&virq->count);
+				found = true;
+				break;
 			}
 		}
 		mutex_unlock(&virq->list_lock);
+		if (!found) {
+			chg_err("%s[%d]: virq client not found\n",
+				ic_dev->manu_name, virq_id);
+			return -ENOENT;
+		}
+		synchronize_rcu();
+		kfree(virq_data);
 		return 0;
 	}
 
@@ -1200,14 +1218,9 @@ int oplus_chg_ic_virq_trigger(struct oplus_chg_ic_dev *ic_dev,
 	 * When the number of clients is less than this,
 	 * stack space is used first.
 	 */
-#define MAX_VIRQ_DATA_NUM 16
 	struct oplus_chg_ic_virq *virq;
 	struct oplus_chg_ic_virq_data *virq_data;
-	struct oplus_chg_ic_virq_data *tmp[MAX_VIRQ_DATA_NUM];
-	struct oplus_chg_ic_virq_data **data_buf;
-	bool need_free = false;
 	int count;
-	int index = 0;
 	int i;
 
 	if (ic_dev == NULL)
@@ -1225,17 +1238,6 @@ int oplus_chg_ic_virq_trigger(struct oplus_chg_ic_dev *ic_dev,
 			return -EAGAIN;
 		}
 
-		if (count <= MAX_VIRQ_DATA_NUM) {
-			data_buf = tmp;
-		} else {
-			data_buf = kzalloc(sizeof(struct oplus_chg_ic_virq_data *) * count,
-					   GFP_ATOMIC);
-			if (data_buf == NULL) {
-				chg_err("%s[%d]: alloc data_buf fail\n", ic_dev->manu_name, virq_id);
-				return -ENOMEM;
-			}
-			need_free = true;
-		}
 		rcu_read_lock();
 		list_for_each_entry_rcu(virq_data, &virq->list, list) {
 			if (virq_data->virq_handler == NULL ||
@@ -1244,24 +1246,9 @@ int oplus_chg_ic_virq_trigger(struct oplus_chg_ic_dev *ic_dev,
 					 ic_dev->manu_name, virq_id);
 				continue;
 			}
-			if (index < count)
-				data_buf[index++] = virq_data;
-			else
-				chg_err("new client registered during the triggering"
-					"process, cannot be triggered this time\n");
-		}
-		rcu_read_unlock();
-
-		for (i = 0; i < index; i++) {
-			if (data_buf[i] == NULL) {
-				chg_err("data_buf[%d] is NULL\n", i);
-				continue;
-			}
-			virq_data = data_buf[i];
 			virq_data->virq_handler(ic_dev, virq_data->virq_data);
 		}
-		if (need_free)
-			kfree(data_buf);
+		rcu_read_unlock();
 		return 0;
 	}
 
@@ -1863,13 +1850,21 @@ static void devm_oplus_chg_ic_release(struct device *dev, void *res)
 
 	for (i = 0; i < this->ic_dev->virq_num; i++) {
 		virq = &this->ic_dev->virq_data[i];
-		mutex_lock(&virq->list_lock);
-		list_for_each_entry_rcu(virq_data, &virq->list, list) {
+		for (;;) {
+			mutex_lock(&virq->list_lock);
+			if (list_empty(&virq->list)) {
+				mutex_unlock(&virq->list_lock);
+				break;
+			}
+			virq_data = list_first_entry(&virq->list,
+				struct oplus_chg_ic_virq_data, list);
 			list_del_rcu(&virq_data->list);
+			if (atomic_read(&virq->count) > 0)
+				atomic_dec(&virq->count);
+			mutex_unlock(&virq->list_lock);
 			synchronize_rcu();
-			devm_kfree(this->ic_dev->dev, virq_data);
+			kfree(virq_data);
 		}
-		mutex_unlock(&virq->list_lock);
 	}
 	devm_kfree(this->ic_dev->dev, this->ic_dev->virq_data);
 
@@ -1937,10 +1932,8 @@ int devm_oplus_chg_ic_unregister(struct device *dev,
 		return -ENODEV;
 	}
 
-	WARN_ON(devres_destroy(dev, devm_oplus_chg_ic_release,
-			       devm_oplus_chg_ic_match, &match_data));
-
-	return 0;
+	return devres_release(dev, devm_oplus_chg_ic_release,
+			     devm_oplus_chg_ic_match, &match_data);
 }
 EXPORT_SYMBOL(devm_oplus_chg_ic_unregister);
 

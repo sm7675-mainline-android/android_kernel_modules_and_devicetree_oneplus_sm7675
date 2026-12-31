@@ -1090,6 +1090,13 @@ static int step_strategy_release(struct oplus_plc_strategy *strategy)
 		return -EINVAL;
 	}
 
+	{
+		struct oplus_plc_strategy_step *step =
+			(struct oplus_plc_strategy_step *)strategy;
+
+		cancel_delayed_work_sync(&step->current_work);
+		cancel_delayed_work_sync(&step->track_work);
+	}
 	kfree(strategy);
 	return 0;
 }
@@ -1339,6 +1346,12 @@ static int simple_strategy_release(struct oplus_plc_strategy *strategy)
 		return -EINVAL;
 	}
 
+	{
+		struct oplus_plc_strategy_simple *simple =
+			(struct oplus_plc_strategy_simple *)strategy;
+
+		cancel_delayed_work_sync(&simple->monitor_work);
+	}
 	kfree(strategy);
 	return 0;
 }
@@ -1555,6 +1568,8 @@ static int oplus_plc_strategy_release(struct oplus_plc_strategy *strategy)
 	}
 	if (strategy->entry != NULL)
 		proc_remove(strategy->entry);
+	if (strategy->initialized)
+		oplus_plc_strategy_exit(strategy);
 	if (strategy->desc->strategy_release == NULL)
 		return 0;
 
@@ -2500,6 +2515,21 @@ vote_init_err:
 	return rc;
 }
 
+static void oplus_plc_unsubscribe(struct oplus_chg_plc *chip,
+				  struct mms_subscribe **slot)
+{
+	struct mms_subscribe *subs;
+
+	if (slot == NULL)
+		return;
+	subs = *slot;
+	*slot = NULL;
+	if (IS_ERR_OR_NULL(subs))
+		return;
+
+	oplus_mms_unsubscribe(subs);
+}
+
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
 static void oplus_chg_plc_remove(struct platform_device *pdev)
 #else
@@ -2508,18 +2538,27 @@ static int oplus_chg_plc_remove(struct platform_device *pdev)
 {
 	struct oplus_chg_plc *chip = platform_get_drvdata(pdev);
 
-	oplus_plc_release_protocol(chip->plc_topic, chip->buck_opp);
-	if (!IS_ERR_OR_NULL(chip->comm_subs))
-		oplus_mms_unsubscribe(chip->comm_subs);
-	if (!IS_ERR_OR_NULL(chip->gauge_subs))
-		oplus_mms_unsubscribe(chip->gauge_subs);
-	if (!IS_ERR_OR_NULL(chip->wired_subs))
-		oplus_mms_unsubscribe(chip->wired_subs);
-	if (!IS_ERR_OR_NULL(chip->cpa_subs))
-		oplus_mms_unsubscribe(chip->cpa_subs);
+	if (chip == NULL)
+		goto out;
+
+	cancel_delayed_work_sync(&chip->plc_disable_wait_work);
+	cancel_delayed_work_sync(&chip->plc_enable_timeout_work);
+	cancel_delayed_work_sync(&chip->charger_disable_work);
+	cancel_work_sync(&chip->protocol_change_work);
+	cancel_work_sync(&chip->chg_mode_change_work);
+	cancel_work_sync(&chip->wired_online_work);
 #if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
-	if (!IS_ERR_OR_NULL(chip->keep_subs))
-		oplus_mms_unsubscribe(chip->keep_subs);
+	cancel_work_sync(&chip->state_keep_ready_work);
+#endif
+
+	oplus_plc_release_protocol(chip->plc_topic, chip->buck_opp);
+	oplus_plc_unsubscribe(chip, &chip->comm_subs);
+	oplus_plc_unsubscribe(chip, &chip->gauge_subs);
+	oplus_plc_unsubscribe(chip, &chip->wired_subs);
+	oplus_plc_unsubscribe(chip, &chip->cpa_subs);
+	oplus_plc_unsubscribe(chip, &chip->plc_subs);
+#if IS_ENABLED(CONFIG_OPLUS_CHG_STATE_KEEP)
+	oplus_plc_unsubscribe(chip, &chip->keep_subs);
 #endif
 
 	if (chip->plc_entry != NULL)
@@ -2528,6 +2567,8 @@ static int oplus_chg_plc_remove(struct platform_device *pdev)
 		destroy_votable(chip->force_buck_votable);
 
 	devm_kfree(&pdev->dev, chip);
+
+out:
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 	return 0;

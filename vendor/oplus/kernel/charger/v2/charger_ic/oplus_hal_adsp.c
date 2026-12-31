@@ -148,17 +148,17 @@ void __attribute__((weak)) oplus_dcin_irq_enable(void)
 
 static RAW_NOTIFIER_HEAD(hboost_notifier);
 
-int register_hboost_event_notifier(struct notifier_block *nb)
+int register_hboost_event_notifier_v2(struct notifier_block *nb)
 {
 	return raw_notifier_chain_register(&hboost_notifier, nb);
 }
-EXPORT_SYMBOL(register_hboost_event_notifier);
+EXPORT_SYMBOL(register_hboost_event_notifier_v2);
 
-int unregister_hboost_event_notifier(struct notifier_block *nb)
+int unregister_hboost_event_notifier_v2(struct notifier_block *nb)
 {
 	return raw_notifier_chain_unregister(&hboost_notifier, nb);
 }
-EXPORT_SYMBOL(unregister_hboost_event_notifier);
+EXPORT_SYMBOL(unregister_hboost_event_notifier_v2);
 
 #define BATTERY_TYPE_EVENT 99
 static void oplus_hboost_notify_work(struct work_struct *work)

@@ -399,6 +399,13 @@ static void oplus_mms_notify_caller(struct oplus_mms *mms, struct mms_msg *msg)
 	LIST_HEAD(callback_list);
 	bool sync = msg->sync;
 
+	/*
+	 * callback_list is built from subscription-owned list nodes. Serialize
+	 * all notifications with unsubscribe so a removed subscription cannot be
+	 * freed while it is still queued for a callback.
+	 */
+	mutex_lock(&mms->sync_msg_lock);
+
 	rcu_read_lock();
 	list_for_each_entry_rcu(subs, &mms->subscribe_list, list) {
 		if (!subs->callback)
@@ -435,6 +442,8 @@ static void oplus_mms_notify_caller(struct oplus_mms *mms, struct mms_msg *msg)
 			list_del_init(&subs->callback_list);
 		}
 	}
+
+	mutex_unlock(&mms->sync_msg_lock);
 }
 
 static int __oplus_mms_publish_msg(struct oplus_mms *mms, struct mms_msg *msg)
@@ -472,9 +481,7 @@ static int __oplus_mms_publish_msg(struct oplus_mms *mms, struct mms_msg *msg)
 
 	/* sync msg need to be processed directly here */
 	if (msg->sync) {
-		mutex_lock(&mms->sync_msg_lock);
 		oplus_mms_notify_caller(mms, msg);
-		mutex_unlock(&mms->sync_msg_lock);
 		return (int)update;
 	}
 
@@ -761,8 +768,10 @@ struct mms_subscribe *oplus_mms_subscribe(
 	spin_lock(&mms->subscribe_lock);
 	list_for_each_entry_rcu(subs_temp, &mms->subscribe_list, list) {
 		if (!strcmp(name, subs_temp->name)) {
+			refcount_inc(&subs_temp->refs);
 			spin_unlock(&mms->subscribe_lock);
-			chg_info("There are the same name(%s)\n", subs_temp->name);
+			chg_info("There are the same name(%s), refs=%u\n",
+				 subs_temp->name, refcount_read(&subs_temp->refs));
 			return subs_temp;
 		}
 	}
@@ -777,6 +786,8 @@ struct mms_subscribe *oplus_mms_subscribe(
 	subs->priv_data = priv_data;
 	subs->callback = callback;
 	subs->mms = mms;
+	refcount_set(&subs->refs, 1);
+	subs->linked = true;
 	INIT_LIST_HEAD(&subs->callback_list);
 	INIT_LIST_HEAD(&subs->callback_list_sync);
 
@@ -797,12 +808,27 @@ int oplus_mms_unsubscribe(struct mms_subscribe *subs)
 		return -ENODEV;
 	}
 	mms = subs->mms;
+	if (mms == NULL)
+		return -ENODEV;
 
+	mutex_lock(&mms->sync_msg_lock);
 	spin_lock(&mms->subscribe_lock);
+	if (!subs->linked) {
+		spin_unlock(&mms->subscribe_lock);
+		mutex_unlock(&mms->sync_msg_lock);
+		return -ENOENT;
+	}
+	if (!refcount_dec_and_test(&subs->refs)) {
+		spin_unlock(&mms->subscribe_lock);
+		mutex_unlock(&mms->sync_msg_lock);
+		return 0;
+	}
+	subs->linked = false;
 	list_del_rcu(&subs->list);
 	spin_unlock(&mms->subscribe_lock);
 	atomic_dec(&mms->use_cnt);
 	synchronize_rcu();
+	mutex_unlock(&mms->sync_msg_lock);
 	kfree(subs);
 
 	return 0;
@@ -824,7 +850,13 @@ int oplus_mms_subs_move_to_top(struct mms_subscribe *subs)
 		return -ENODEV;
 	}
 
+	mutex_lock(&mms->sync_msg_lock);
 	spin_lock(&mms->subscribe_lock);
+	if (!subs->linked) {
+		spin_unlock(&mms->subscribe_lock);
+		mutex_unlock(&mms->sync_msg_lock);
+		return -ENOENT;
+	}
 	list_for_each_entry_rcu(subs_temp, &mms->subscribe_list, list) {
 		if (subs_temp == subs) {
 			find = true;
@@ -841,8 +873,10 @@ int oplus_mms_subs_move_to_top(struct mms_subscribe *subs)
 		synchronize_rcu();
 	} else {
 		chg_err("%s topic not find %s subs\n", mms->desc->name, subs->name);
+		mutex_unlock(&mms->sync_msg_lock);
 		return -EINVAL;
 	}
+	mutex_unlock(&mms->sync_msg_lock);
 
 	return 0;
 }
@@ -864,7 +898,13 @@ int oplus_mms_subs_move_to_down(struct mms_subscribe *subs)
 		return -ENODEV;
 	}
 
+	mutex_lock(&mms->sync_msg_lock);
 	spin_lock(&mms->subscribe_lock);
+	if (!subs->linked) {
+		spin_unlock(&mms->subscribe_lock);
+		mutex_unlock(&mms->sync_msg_lock);
+		return -ENOENT;
+	}
 	list_for_each_entry_rcu(subs_temp, &mms->subscribe_list, list) {
 		if (subs_temp == subs) {
 			find = true;
@@ -881,8 +921,10 @@ int oplus_mms_subs_move_to_down(struct mms_subscribe *subs)
 		synchronize_rcu();
 	} else {
 		chg_err("%s topic not find %s subs\n", mms->desc->name, subs->name);
+		mutex_unlock(&mms->sync_msg_lock);
 		return -EINVAL;
 	}
+	mutex_unlock(&mms->sync_msg_lock);
 
 	return 0;
 }
