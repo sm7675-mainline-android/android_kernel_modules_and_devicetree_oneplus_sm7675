@@ -316,7 +316,8 @@ static const int wls_prop_map[WLS_PROP_MAX] = {
 /* Standard usb_type definitions similar to power_supply_sysfs.c */
 static const char * const power_supply_usb_type_text[] = {
 	"Unknown", "SDP", "DCP", "CDP", "ACA", "C",
-	"PD", "PD_DRP", "PD_PPS", "BrickID"
+	"PD", "PD_DRP", "PD_PPS",
+	[QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID] = "BrickID"
 };
 
 /* Custom usb_type definitions */
@@ -3213,7 +3214,7 @@ static void battery_chg_update_usb_type_work(struct work_struct *work)
 		usb_psy_desc.type = POWER_SUPPLY_TYPE_USB;
 		break;
 	case POWER_SUPPLY_USB_TYPE_DCP:
-	case POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
+	case QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
 	case QTI_POWER_SUPPLY_USB_TYPE_HVDCP:
 	case QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3:
 	case QTI_POWER_SUPPLY_USB_TYPE_HVDCP_3P5:
@@ -3902,6 +3903,9 @@ static int usb_psy_get_prop(struct power_supply *psy,
 		return rc;
 
 	pval->intval = pst->prop[prop_id];
+	if (prop == POWER_SUPPLY_PROP_USB_TYPE &&
+	    pval->intval == QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID)
+		pval->intval = POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID;
 	if (prop == POWER_SUPPLY_PROP_TEMP)
 		pval->intval = DIV_ROUND_CLOSEST((int)pval->intval, 10);
 
@@ -8796,13 +8800,11 @@ static int oplus_chg_8350_get_charger_type(struct oplus_chg_ic_dev *ic_dev, int 
 	else
 		usb_type = pst->prop[prop_id];
 	switch (usb_type) {
-	case POWER_SUPPLY_USB_TYPE_UNKNOWN:
-		*type = OPLUS_CHG_USB_TYPE_UNKNOWN;
-		break;
 	case POWER_SUPPLY_USB_TYPE_SDP:
 		*type = OPLUS_CHG_USB_TYPE_SDP;
 		break;
 	case POWER_SUPPLY_USB_TYPE_DCP:
+	case QTI_POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
 		*type = OPLUS_CHG_USB_TYPE_DCP;
 		break;
 	case POWER_SUPPLY_USB_TYPE_CDP:
@@ -8826,8 +8828,9 @@ static int oplus_chg_8350_get_charger_type(struct oplus_chg_ic_dev *ic_dev, int 
 	case POWER_SUPPLY_USB_TYPE_PD_SDP:
 		*type = OPLUS_CHG_USB_TYPE_PD_SDP;
 		break;
-	case POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
-		*type = OPLUS_CHG_USB_TYPE_DCP;
+	case POWER_SUPPLY_USB_TYPE_UNKNOWN:
+	default:
+		*type = OPLUS_CHG_USB_TYPE_UNKNOWN;
 		break;
 	}
 
